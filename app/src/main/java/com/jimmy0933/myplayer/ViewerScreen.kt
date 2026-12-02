@@ -2,6 +2,7 @@ package com.jimmy0933.myplayer
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
@@ -66,6 +67,7 @@ fun ViewerScreen(
     progressOpacity: Float,
     progressHideDelaySeconds: Int,
     progressBottomOffsetDp: Float = 0f,
+    showPlayPauseButton: Boolean = false,
     isExternalVideo: Boolean = false
 ) {
     val context = LocalContext.current
@@ -449,11 +451,30 @@ fun ViewerScreen(
                             style = MaterialTheme.typography.labelSmall)
                     }
                 }
-                Timeline(
-                    fraction, seekToFraction, progressScale,
-                    progressOpacity, controlsVisible,
-                    touchHeight = if (isLandscape) 80.dp else 104.dp
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (showPlayPauseButton) {
+                        // Optional (Settings): toggle button placed before the timeline.
+                        Box(
+                            Modifier.size(44.dp)
+                                .clickable { togglePlayback() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                if (playing) "❚❚" else "▶",
+                                color = Color.White.copy(
+                                    alpha = PlayerMath.progressOpacity(progressOpacity)
+                                ),
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                        }
+                    }
+                    Timeline(
+                        fraction, seekToFraction, progressScale,
+                        progressOpacity, controlsVisible,
+                        touchHeight = if (isLandscape) 80.dp else 104.dp,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
 
@@ -468,7 +489,8 @@ internal fun Timeline(
     size: Float,
     opacity: Float,
     controlsVisible: Boolean = true,
-    touchHeight: Dp = 52.dp
+    touchHeight: Dp = 52.dp,
+    modifier: Modifier = Modifier
 ) {
     val thickness = PlayerMath.progressThicknessDp(size)
     val alpha = PlayerMath.progressOpacity(opacity)
@@ -480,7 +502,7 @@ internal fun Timeline(
     Slider(
         value = value.coerceIn(0f, 1f),
         onValueChange = onChange,
-        modifier = Modifier.fillMaxWidth().height(touchHeight),
+        modifier = Modifier.fillMaxWidth().height(touchHeight).then(modifier),
         colors = SliderDefaults.colors(
             thumbColor = played,
             activeTrackColor = played,

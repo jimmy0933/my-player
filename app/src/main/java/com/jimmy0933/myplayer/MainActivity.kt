@@ -137,6 +137,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     var progressBottomOffset by remember {
         mutableFloatStateOf(PlayerMath.progressBottomOffsetDp(prefs.getFloat("progress_bottom_offset", 0f)))
     }
+    var showPlayButton by remember { mutableStateOf(prefs.getBoolean("progress_play_button", false)) }
     var progressHideDelay by remember {
         mutableIntStateOf(PlayerMath.progressHideDelaySeconds(prefs.getInt("progress_hide_delay_seconds", 5)))
     }
@@ -396,6 +397,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                     progressScale = progressSize, progressOpacity = progressOpacity,
                     progressHideDelaySeconds = progressHideDelay,
                     progressBottomOffsetDp = progressBottomOffset,
+                    showPlayPauseButton = showPlayButton,
                     isExternalVideo = openedExternally
                 )
             }
@@ -544,9 +546,11 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             size = progressSize, opacity = progressOpacity,
             hideDelaySeconds = progressHideDelay,
             bottomOffset = progressBottomOffset,
+            playButton = showPlayButton,
             canManage = Build.VERSION.SDK_INT >= 31 && MediaStore.canManageMedia(context),
             onDismiss = { showSettings = false },
-            onSave = { size, opacity, delay, offset ->
+            onSave = { size, opacity, delay, offset, playBtn ->
+                showPlayButton = playBtn
                 progressBottomOffset = PlayerMath.progressBottomOffsetDp(offset)
                 progressSize = PlayerMath.progressScale(size)
                 progressOpacity = PlayerMath.progressOpacity(opacity)
@@ -555,6 +559,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                     .putFloat("progress_opacity", progressOpacity)
                     .putInt("progress_hide_delay_seconds", progressHideDelay)
                     .putFloat("progress_bottom_offset", progressBottomOffset)
+                    .putBoolean("progress_play_button", showPlayButton)
                     .remove("progress_width").apply()
                 showSettings = false
             },
@@ -570,10 +575,10 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
 
 @Composable
 private fun PlaybackSettingsDialog(
-    size: Float, opacity: Float, hideDelaySeconds: Int, bottomOffset: Float,
+    size: Float, opacity: Float, hideDelaySeconds: Int, bottomOffset: Float, playButton: Boolean,
     canManage: Boolean,
     onDismiss: () -> Unit,
-    onSave: (Float, Float, Int, Float) -> Unit,
+    onSave: (Float, Float, Int, Float, Boolean) -> Unit,
     onRequestManage: () -> Unit
 ) {
     var scale by remember(size) { mutableFloatStateOf(size) }
@@ -582,6 +587,7 @@ private fun PlaybackSettingsDialog(
     // The control now moves in the intuitive direction: further right means
     // more transparent. Persisted values remain opacity for compatibility.
     var transparency by remember(opacity) { mutableFloatStateOf(1f - opacity) }
+    var playBtn by remember(playButton) { mutableStateOf(playButton) }
     var offset by remember(bottomOffset) { mutableFloatStateOf(bottomOffset) }
     var previewProgress by remember { mutableFloatStateOf(.4f) }
     AlertDialog(
@@ -620,6 +626,13 @@ private fun PlaybackSettingsDialog(
                     onValueChange = { transparency = it },
                     valueRange = 0f.. .85f
                 )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                ) {
+                    Text("進度條前顯示播放／暫停鈕", Modifier.weight(1f))
+                    Switch(checked = playBtn, onCheckedChange = { playBtn = it })
+                }
                 Text("進度條位置（離底部）：${offset.toInt()} dp")
                 Slider(
                     value = offset,
@@ -651,10 +664,10 @@ private fun PlaybackSettingsDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(scale, 1f - transparency, hideDelay, offset) }) { Text("儲存") }
+            TextButton(onClick = { onSave(scale, 1f - transparency, hideDelay, offset, playBtn) }) { Text("儲存") }
         },
         dismissButton = {
-            TextButton(onClick = { onSave(1f, .72f, 5, 0f) }) { Text("恢復預設") }
+            TextButton(onClick = { onSave(1f, .72f, 5, 0f, false) }) { Text("恢復預設") }
         }
     )
 }
