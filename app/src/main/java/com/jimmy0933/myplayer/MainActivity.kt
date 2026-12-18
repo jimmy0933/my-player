@@ -604,7 +604,9 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                         if (CloudDrive.isCloud(displayed)) notice = "雲端備份無法修復，請對本機原檔操作"
                         else showRepairPrompt = displayed
                     },
-                    resumePositionMs = prefs.getLong("resume_position_${displayed.key}", 0L),
+                    // Cloud backups always start from the beginning; local videos resume.
+                    resumePositionMs = prefs.getLong("resume_position_${displayed.key}", 0L)
+                        .takeUnless { CloudDrive.isCloud(displayed) } ?: 0L,
                     onVideoStarted = {
                         // Update on real playback (also when switching videos by swiping).
                         // Keep the glow pointing to the most recently played video.
@@ -619,7 +621,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                         }
                     },
                     onPlaybackProgress = { positionMs, durationMs ->
-                        prefs.edit().putLong(
+                        if (!CloudDrive.isCloud(displayed)) prefs.edit().putLong(
                             "resume_position_${displayed.key}",
                             PlayerMath.resumePosition(positionMs, durationMs)
                         ).apply()
