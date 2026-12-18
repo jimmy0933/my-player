@@ -114,6 +114,22 @@ object MediaOperations {
         }?.map { it.name }?.sortedWith(String.CASE_INSENSITIVE_ORDER).orEmpty()
     }
 
+    /**
+     * After a whole-folder delete: removes folders under [folder] that are now
+     * completely empty (deepest first). Folders with any remaining file stay.
+     */
+    fun removeEmptyDirs(folder: String): Int {
+        if (!hasAllFilesAccess()) return 0
+        val path = FolderNavigation.normalize(folder)
+        if (path.isEmpty()) return 0
+        val root = java.io.File(storageRoot(), path)
+        var removed = 0
+        root.walkBottomUp().filter { it.isDirectory }.forEach { dir ->
+            if (dir.list()?.isEmpty() == true && dir.delete()) removed++
+        }
+        return removed
+    }
+
     /** True when MediaStore itself can place this media type in [folder]. */
     fun isNativeFolder(folder: String, isVideo: Boolean): Boolean =
         cleanFolder(folder, isVideo).trimEnd('/') == FolderNavigation.normalize(folder)

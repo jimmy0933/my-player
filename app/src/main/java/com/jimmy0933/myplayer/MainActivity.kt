@@ -154,6 +154,10 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     var cloudTrashItems by remember { mutableStateOf(emptyList<LocalMedia>()) }
     var cloudFolder by remember { mutableStateOf("") }
     var showCloudGuide by remember { mutableStateOf(false) }
+    // Whole-folder delete: path + local items, and the folder to tidy afterwards.
+    var folderDeleteRequest by remember { mutableStateOf<Pair<String, List<LocalMedia>>?>(null) }
+    var folderToTidy by remember { mutableStateOf<String?>(null) }
+    var cloudTrashFolder by remember { mutableStateOf<String?>(null) }
     // Actions waiting for Google's sign-in sheet. Only one sheet may be open:
     // a second launch would make Google cancel the first (status 16).
     val pendingCloudActions = remember { mutableListOf<suspend (String) -> Unit>() }
@@ -447,6 +451,11 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 viewerItems = viewerItems?.filter { it.key !in deletedKeys }
                     ?.takeIf { it.isNotEmpty() }
                 viewerIndex = viewerIndex.coerceIn(0, (viewerItems?.size ?: 1) - 1)
+                if (deleteQueue.isEmpty()) folderToTidy?.let { path ->
+                    folderToTidy = null
+                    val removed = withContext(Dispatchers.IO) { MediaOperations.removeEmptyDirs(path) }
+                    AppLog.i("Files", "刪除資料夾 $path：移除 $removed 個空資料夾")
+                }
                 val failed = justRequested.size - confirmedDeleted.size
                 notice = "確認刪除 ${confirmedDeleted.size} 個${if (failed > 0) "，另 $failed 個未能確認刪除" else ""}"
                 if (failed > 0) deleteQueue = emptyList()
@@ -455,6 +464,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         } else {
             deleteQueue = emptyList()
             activeDelete = emptyList()
+            folderToTidy = null
             notice = "已取消刪除，所有原始檔案保留"
         }
     }
@@ -633,8 +643,24 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                     val p = FolderNavigation.normalize(item.relativePath)
                     return p == path || p.startsWith("$path/")
                 }
-                if (kind == "備份") startBackup(gallery.filter(::inside))
-                else startRestore(cloudMedia.filter(::inside))
+                when {
+                    kind == "備份" -> startBackup(gallery.filter(::inside))
+                    kind == "下載" -> startRestore(cloudMedia.filter(::inside))
+                    browserMode == "雲端" -> {
+                        cloudTrashFolder = path
+                        cloudTrashItems = cloudMedia.filter(::inside)
+                        if (cloudTrashItems.isEmpty()) notice = "雲端資料夾裡沒有檔案"
+                    }
+                    else -> {
+                        val items = gallery.filter(::inside)
+                        if (items.isEmpty()) notice = "資料夾裡沒有照片或影片"
+                        // With media-management access Android deletes without its own
+                        // prompt, so a whole folder gets one summary check here first.
+                        else if (Build.VERSION.SDK_INT >= 31 && MediaStore.canManageMedia(context))
+                            folderDeleteRequest = path to items
+                        else { folderToTidy = path; requestDelete(items) }
+                    }
+                }
             },
             onMode = {
                 browserMode = it
@@ -742,15 +768,39 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
 
     if (showCloudGuide) CloudSetupGuideDialog(onDismiss = { showCloudGuide = false })
 
+    folderDeleteRequest?.let { (path, items) ->
+        val bytes = items.sumOf { it.size }
+        AlertDialog(
+            onDismissRequest = { folderDeleteRequest = null },
+            title = { Text("刪除整個「${path.substringAfterLast('/')}」？") },
+            text = {
+                Text("將刪除 $path 內（含子資料夾）的 ${items.size} 個照片與影片，共 ${readableSize(bytes)}。\n" +
+                    "已開啟媒體管理權限，Android 不會再次詢問。照片與影片以外的檔案不會被刪除；" +
+                    "清空後的空資料夾會一併移除。")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    folderDeleteRequest = null
+                    folderToTidy = path
+                    AppLog.i("Files", "刪除整個資料夾 $path：${items.size} 個，$bytes bytes")
+                    requestDelete(items)
+                }) { Text("刪除", color = Color(0xFFFFA4A9)) }
+            },
+            dismissButton = { TextButton(onClick = { folderDeleteRequest = null }) { Text("取消") } }
+        )
+    }
+
     if (cloudTrashItems.isNotEmpty()) {
         val items = cloudTrashItems
         AlertDialog(
-            onDismissRequest = { cloudTrashItems = emptyList() },
+            onDismissRequest = { cloudTrashItems = emptyList(); cloudTrashFolder = null },
             title = { Text("從 Google 雲端刪除 ${items.size} 個備份？") },
             text = { Text("檔案會移到 Google 雲端硬碟的垃圾桶，30 天內可在雲端硬碟還原。本機原檔不受影響。") },
             confirmButton = {
                 TextButton(onClick = {
                     cloudTrashItems = emptyList()
+                    val trashFolder = cloudTrashFolder
+                    cloudTrashFolder = null
                     withCloud { token ->
                         var removed = 0
                         val errors = mutableListOf<String>()
@@ -760,6 +810,9 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                                     .onSuccess { removed++ }
                                     .onFailure { errors += "${item.name}：${it.message}" }
                             }
+                            if (trashFolder != null && errors.isEmpty()) runCatching {
+                                CloudDrive.trashFolder(token, trashFolder)
+                            }.onFailure { AppLog.w("Cloud", "雲端資料夾 $trashFolder 移到垃圾桶失敗", it) }
                         }
                         selected = emptySet()
                         notice = "已從雲端刪除 $removed 個" +
@@ -770,7 +823,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 }) { Text("刪除") }
             },
             dismissButton = {
-                TextButton(onClick = { cloudTrashItems = emptyList() }) { Text("取消") }
+                TextButton(onClick = { cloudTrashItems = emptyList(); cloudTrashFolder = null }) { Text("取消") }
             }
         )
     }

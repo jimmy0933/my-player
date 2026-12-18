@@ -227,6 +227,20 @@ object CloudDrive {
     fun alreadyBackedUp(local: LocalMedia, cloud: List<LocalMedia>): Boolean =
         cloud.any { it.cloudSourceKey == local.key || (it.name == local.name && it.size == local.size) }
 
+    /** Trashes the Drive folder mirroring [relativePath], if it exists (never creates). */
+    fun trashFolder(token: String, relativePath: String) {
+        var parent = folderId(token)
+        for (part in FolderNavigation.normalize(relativePath).split('/').filter { it.isNotEmpty() }) {
+            val query = "name = '${quoteName(part)}' and mimeType = '$FOLDER_MIME' " +
+                "and '$parent' in parents and trashed = false"
+            val found = jsonRequest("$API/files?q=${q(query)}&fields=files(id)",
+                "GET", token, null).optJSONArray("files")
+            if (found == null || found.length() == 0) return
+            parent = found.getJSONObject(0).getString("id")
+        }
+        jsonRequest("$API/files/$parent?fields=id", "PATCH", token, JSONObject().put("trashed", true))
+    }
+
     /** Moves the backup to Drive's trash (recoverable there for 30 days). */
     fun trash(token: String, media: LocalMedia) {
         val id = media.uri.pathSegments.lastOrNull() ?: return

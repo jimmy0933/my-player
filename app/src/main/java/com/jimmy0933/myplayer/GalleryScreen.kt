@@ -126,6 +126,9 @@ fun GalleryScreen(
         compareByDescending<FolderNavigation.Child> { it.path in favoriteFolders }
             .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
     )
+    val folderSizes = remember(allMedia, cloudAll, cloudMode) {
+        FolderNavigation.sizes((if (cloudMode) cloudAll else allMedia).map { it.relativePath to it.size })
+    }
     val activeTab = when (browserMode) {
         "資料夾" -> "資料夾"
         "收藏" -> "收藏"
@@ -316,6 +319,12 @@ fun GalleryScreen(
                                 else Icons.Default.CloudUpload, null) },
                             onClick = { menuOpen = false
                                 onFolderAction(shownFolder, if (cloudMode) "下載" else "備份") }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("刪除整個「${shownFolder.substringAfterLast('/')}」" +
+                                "（${readableSize(folderSizes[shownFolder] ?: 0L)}）") },
+                            leadingIcon = { Icon(Icons.Default.DeleteOutline, null) },
+                            onClick = { menuOpen = false; onFolderAction(shownFolder, "刪除") }
                         )
                     }
                     if (!selectionMode && !cloudMode && visibleMedia.isNotEmpty()) {
@@ -534,23 +543,39 @@ fun GalleryScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            "${entry.mediaCount} 個檔案（含子資料夾）",
+                                            "${entry.mediaCount} 個檔案 · " +
+                                                "${readableSize(folderSizes[entry.path] ?: 0L)}（含子資料夾）",
                                             color = UiColors.Subtle,
                                             fontSize = 12.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    // Whole folder (with subfolders): back up locally, download from cloud.
-                                    IconButton(onClick = {
-                                        onFolderAction(entry.path, if (cloudMode) "下載" else "備份")
-                                    }) {
-                                        Icon(
-                                            if (cloudMode) Icons.Default.CloudDownload
-                                            else Icons.Default.CloudUpload,
-                                            if (cloudMode) "下載整個資料夾" else "備份整個資料夾到 Google 雲端",
-                                            tint = UiColors.Subtle
-                                        )
+                                    // Whole folder (with subfolders): back up / download / delete.
+                                    var folderMenu by remember { mutableStateOf(false) }
+                                    Box {
+                                        IconButton(onClick = { folderMenu = true }) {
+                                            Icon(Icons.Default.MoreVert, "資料夾操作", tint = UiColors.Subtle)
+                                        }
+                                        DropdownMenu(expanded = folderMenu,
+                                            onDismissRequest = { folderMenu = false }) {
+                                            DropdownMenuItem(
+                                                text = { Text(if (cloudMode) "下載整個資料夾回本機"
+                                                    else "備份整個資料夾到 Google 雲端") },
+                                                leadingIcon = { Icon(if (cloudMode) Icons.Default.CloudDownload
+                                                    else Icons.Default.CloudUpload, null) },
+                                                onClick = { folderMenu = false
+                                                    onFolderAction(entry.path, if (cloudMode) "下載" else "備份") }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(if (cloudMode) "從雲端刪除整個資料夾"
+                                                    else "刪除整個資料夾", color = Color(0xFFFFA4A9)) },
+                                                leadingIcon = { Icon(Icons.Default.DeleteOutline, null,
+                                                    tint = Color(0xFFFFA4A9)) },
+                                                onClick = { folderMenu = false
+                                                    onFolderAction(entry.path, "刪除") }
+                                            )
+                                        }
                                     }
                                     if (!cloudMode) IconButton(onClick = { onFavoriteFolder(entry.path) }) {
                                         Icon(
@@ -736,13 +761,20 @@ private fun MediaTile(
                 .clip(RoundedCornerShape(if (listMode) 10.dp else 8.dp))
                 .background(UiColors.PanelLight)
         ) {
+            // Cloud backups: cached thumbnail made by CloudThumbs (never the whole video).
+            val cloudThumb = if (CloudDrive.isCloud(entry)) {
+                produceState(CloudThumbs.cached(context, entry), entry.key) {
+                    if (value == null) value = CloudThumbs.load(context, entry)
+                }.value
+            } else null
+            if (CloudDrive.isCloud(entry) && cloudThumb == null) {
+                Icon(if (entry.isVideo) Icons.Default.Movie else Icons.Default.Image, null,
+                    tint = UiColors.Subtle.copy(alpha = .5f),
+                    modifier = Modifier.align(Alignment.Center).size(30.dp))
+            }
             AsyncImage(
                 model = if (CloudDrive.isCloud(entry)) {
-                    // Drive thumbnail only; never download a whole cloud video for a frame.
-                    ImageRequest.Builder(context).data(entry.thumbnailUrl).crossfade(false)
-                        .apply {
-                            CloudDrive.cachedToken()?.let { addHeader("Authorization", "Bearer $it") }
-                        }.build()
+                    ImageRequest.Builder(context).data(cloudThumb).crossfade(true).build()
                 } else ImageRequest.Builder(context).data(entry.uri).crossfade(false).build(),
                 imageLoader = imageLoader,
                 contentDescription = entry.name, modifier = Modifier.fillMaxSize(),

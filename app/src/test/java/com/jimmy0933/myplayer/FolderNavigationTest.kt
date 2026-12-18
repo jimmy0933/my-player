@@ -36,6 +36,17 @@ class FolderNavigationTest {
         assertEquals("", FolderNavigation.parent(""))
     }
 
+    @Test fun folderSizesIncludeSubfolders() {
+        val sizes = FolderNavigation.sizes(listOf(
+            "DCIM/Camera/" to 100L, "DCIM/Camera/" to 50L, "DCIM/" to 5L,
+            "DCIM/Screenshots/" to 20L, "Movies/" to 1000L))
+        assertEquals(175L, sizes["DCIM"])
+        assertEquals(150L, sizes["DCIM/Camera"])
+        assertEquals(20L, sizes["DCIM/Screenshots"])
+        assertEquals(1175L, sizes[""])
+        assertNull(sizes["Pictures"])
+    }
+
     @Test fun breadcrumbsStartAtRootAndLinkEveryLevel() {
         assertEquals(listOf("內部儲存空間" to ""),
             FolderNavigation.breadcrumbs("").map { it.name to it.path })

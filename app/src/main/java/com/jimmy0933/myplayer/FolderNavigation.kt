@@ -20,6 +20,21 @@ object FolderNavigation {
     fun isDirect(mediaPath: String, currentFolder: String): Boolean =
         normalize(mediaPath) == normalize(currentFolder)
 
+    /** Total bytes per folder path, including everything in its subfolders. */
+    fun sizes(entries: List<Pair<String, Long>>): Map<String, Long> {
+        val totals = HashMap<String, Long>()
+        for ((raw, size) in entries) {
+            val parts = normalize(raw).split('/').filter { it.isNotEmpty() }
+            var path = ""
+            totals[""] = (totals[""] ?: 0L) + size
+            for (part in parts) {
+                path = if (path.isEmpty()) part else "$path/$part"
+                totals[path] = (totals[path] ?: 0L) + size
+            }
+        }
+        return totals
+    }
+
     data class Crumb(val name: String, val path: String)
 
     /** Root first, then every level down to [currentFolder]; each crumb is clickable. */
