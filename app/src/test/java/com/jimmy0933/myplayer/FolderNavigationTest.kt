@@ -36,6 +36,16 @@ class FolderNavigationTest {
         assertEquals("", FolderNavigation.parent(""))
     }
 
+    @Test fun breadcrumbsStartAtRootAndLinkEveryLevel() {
+        assertEquals(listOf("內部儲存空間" to ""),
+            FolderNavigation.breadcrumbs("").map { it.name to it.path })
+        assertEquals(
+            listOf("內部儲存空間" to "", "Pictures" to "Pictures",
+                "LINE" to "Pictures/LINE", "Albums" to "Pictures/LINE/Albums"),
+            FolderNavigation.breadcrumbs("/Pictures/LINE/Albums/").map { it.name to it.path }
+        )
+    }
+
     @Test fun normalizationDoesNotCreateParentTraversal() {
         assertEquals("DCIM/Camera", FolderNavigation.normalize("/DCIM/./Camera//"))
         assertEquals("DCIM/Camera", FolderNavigation.normalize("DCIM/../Camera"))

@@ -197,10 +197,10 @@ jobs:
           MODE="${{ steps.signing.outputs.mode }}"
           if [[ "$MODE" == "release" ]]; then
             SRC=app/build/outputs/apk/release/app-release.apk
-            NAME=MyPlayer-v1.1.24-signed.apk
+            NAME=MyPlayer-v1.1.25-signed.apk
           else
             SRC=app/build/outputs/apk/debug/app-debug.apk
-            NAME=MyPlayer-v1.1.24-debug-signed.apk
+            NAME=MyPlayer-v1.1.25-debug-signed.apk
           fi
           test -s "$SRC"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$SRC"
@@ -219,9 +219,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          TAG="v1.1.24"
+          TAG="v1.1.25"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v1.1.24 · Google Drive backup and cloud playback
+          # My Player v1.1.25 · explorer-style folder browsing
+
+          The folder tab now shows a clickable breadcrumb
+          (內部儲存空間 › DCIM › Camera) instead of one long path string.
+          Tap any level to jump straight to it; the root is always one tap away.
+          The copy/move destination picker browses folders level by level
+          like a file explorer, with an "up" row and subfolder list, instead
+          of a flat list of full paths.
+
+          ## v1.1.24 · Google Drive backup and cloud playback
 
           Back up local videos and photos to Google Drive: long-press to select,
           then choose "備份到 Google 雲端" in the top-right menu, or back up the
@@ -346,9 +355,9 @@ jobs:
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.apk --clobber
-            gh release edit "$TAG" --title "My Player v1.1.24 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+            gh release edit "$TAG" --title "My Player v1.1.25 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
           else
-            gh release create "$TAG" dist/*.apk --title "My Player v1.1.24 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+            gh release create "$TAG" dist/*.apk --title "My Player v1.1.25 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
           fi
           gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name' | while IFS= read -r old_tag; do
             if [[ -n "$old_tag" && "$old_tag" != "$TAG" ]]; then

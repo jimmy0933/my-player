@@ -388,22 +388,14 @@ fun GalleryScreen(
                         modifier = Modifier.padding(start = 10.dp).size(21.dp))
                     Spacer(Modifier.width(7.dp))
                 }
-                Text(
-                    if (folder.isBlank()) "內部儲存空間 · 根目錄"
-                    else "內部儲存空間 / $folder",
-                    color = Color.White,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 14.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                // Explorer-style breadcrumb: every level is tappable, root first.
+                val crumbScroll = rememberScrollState()
+                LaunchedEffect(folder) { crumbScroll.scrollTo(crumbScroll.maxValue) }
+                FolderBreadcrumbs(
+                    current = folder,
+                    onNavigate = { onFolder(it); onClearSelection() },
+                    modifier = Modifier.weight(1f).horizontalScroll(crumbScroll)
                 )
-                if (folder.isNotBlank()) {
-                    TextButton(onClick = {
-                        onFolder("")
-                        onClearSelection()
-                    }) { Text("根目錄", color = UiColors.Mint) }
-                }
             }
         }
 
@@ -614,6 +606,31 @@ fun GalleryScreen(
 }
 
 private fun galleryIsEmpty(items: List<LocalMedia>) = items.isEmpty()
+
+/** Root › level › level; the current level is white, the rest are links. */
+@Composable
+private fun FolderBreadcrumbs(current: String, onNavigate: (String) -> Unit, modifier: Modifier = Modifier) {
+    val crumbs = FolderNavigation.breadcrumbs(current)
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        crumbs.forEachIndexed { index, crumb ->
+            val last = index == crumbs.lastIndex
+            if (index > 0) {
+                Icon(Icons.Default.ChevronRight, null, tint = UiColors.Subtle,
+                    modifier = Modifier.size(16.dp))
+            }
+            Text(
+                crumb.name,
+                color = if (last) Color.White else UiColors.Mint,
+                fontWeight = if (last) FontWeight.SemiBold else FontWeight.Medium,
+                fontSize = 14.sp,
+                maxLines = 1,
+                modifier = Modifier.clip(RoundedCornerShape(6.dp))
+                    .clickable(enabled = !last) { onNavigate(crumb.path) }
+                    .padding(horizontal = 5.dp, vertical = 6.dp)
+            )
+        }
+    }
+}
 
 @Composable
 private fun EmptyGallery(modifier: Modifier, text: String) {
@@ -865,16 +882,47 @@ fun FolderDestinationDialog(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
+                // Browse like a file explorer: breadcrumb above, subfolders of the
+                // current level below. Tapping a folder enters it and selects it.
+                val browsing = FolderNavigation.normalize(destination)
+                val subfolders = remember(choices, browsing) {
+                    FolderNavigation.children(choices, browsing)
+                }
+                FolderBreadcrumbs(
+                    current = browsing,
+                    onNavigate = { destination = it },
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                )
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 210.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    items(choices) { path ->
+                    if (browsing.isNotEmpty()) {
+                        item(key = "up") {
+                            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                                .clickable { destination = FolderNavigation.parent(browsing) }
+                                .padding(9.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.ArrowUpward, null, tint = UiColors.Subtle)
+                                Spacer(Modifier.width(8.dp))
+                                Text("上一層", color = UiColors.Subtle)
+                            }
+                        }
+                    }
+                    items(subfolders, key = { it.path }) { child ->
                         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                            .background(if (destination == path) UiColors.PanelLight else Color.Transparent)
-                            .clickable { destination = path }.padding(9.dp),
+                            .clickable { destination = child.path }.padding(9.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.Folder, null, tint = UiColors.Mint)
                             Spacer(Modifier.width(8.dp))
-                            Text(path, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(child.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f))
+                            Icon(Icons.Default.ChevronRight, null, tint = UiColors.Subtle)
+                        }
+                    }
+                    if (subfolders.isEmpty()) {
+                        item(key = "none") {
+                            Text("沒有子資料夾", color = UiColors.Subtle,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(9.dp))
                         }
                     }
                 }

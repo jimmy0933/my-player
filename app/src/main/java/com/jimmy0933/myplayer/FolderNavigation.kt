@@ -20,6 +20,16 @@ object FolderNavigation {
     fun isDirect(mediaPath: String, currentFolder: String): Boolean =
         normalize(mediaPath) == normalize(currentFolder)
 
+    data class Crumb(val name: String, val path: String)
+
+    /** Root first, then every level down to [currentFolder]; each crumb is clickable. */
+    fun breadcrumbs(currentFolder: String, rootName: String = "內部儲存空間"): List<Crumb> {
+        val parts = normalize(currentFolder).split('/').filter { it.isNotEmpty() }
+        return listOf(Crumb(rootName, "")) + parts.indices.map { i ->
+            Crumb(parts[i], parts.take(i + 1).joinToString("/"))
+        }
+    }
+
     fun children(mediaPaths: List<String>, currentFolder: String): List<Child> {
         val current = normalize(currentFolder)
         val prefix = if (current.isEmpty()) "" else "$current/"
