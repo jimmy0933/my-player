@@ -114,7 +114,7 @@ fun CloudAccountsDialog(
                     }
                 }
                 Column(Modifier.fillMaxWidth().background(UiColors.Panel).padding(14.dp)) {
-                    Text("新增的帳號需先加入 Google Cloud 的「測試使用者」（見設定教學）。",
+                    Text("Google Cloud 專案若已發布成正式版，任何帳號都能直接新增；若仍在「測試中」，需先把帳號加入「測試使用者」（見設定教學）。",
                         color = UiColors.Subtle, style = MaterialTheme.typography.labelSmall)
                     Spacer(Modifier.height(6.dp))
                     Button(onClick = onAdd, modifier = Modifier.fillMaxWidth()) {
