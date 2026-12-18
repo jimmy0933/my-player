@@ -197,10 +197,10 @@ jobs:
           MODE="${{ steps.signing.outputs.mode }}"
           if [[ "$MODE" == "release" ]]; then
             SRC=app/build/outputs/apk/release/app-release.apk
-            NAME=MyPlayer-v1.1.26-signed.apk
+            NAME=MyPlayer-v1.1.27-signed.apk
           else
             SRC=app/build/outputs/apk/debug/app-debug.apk
-            NAME=MyPlayer-v1.1.26-debug-signed.apk
+            NAME=MyPlayer-v1.1.27-debug-signed.apk
           fi
           test -s "$SRC"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$SRC"
@@ -219,9 +219,24 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          TAG="v1.1.26"
+          TAG="v1.1.27"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v1.1.26 · download backups back to the device
+          # My Player v1.1.27 · file-explorer move/copy, any folder
+
+          The copy/move destination is now a full-screen folder browser like a
+          file explorer: title bar, clickable address bar from internal
+          storage, folder list with an "up" row, a New folder button, and a
+          bottom bar showing the final location with 移到這裡 / 複製到這裡.
+          It opens in the folder the selected files are already in.
+
+          Videos and photos can now go outside Movies/DCIM/Pictures (for
+          example Download or a new folder at the storage root). Turn on
+          Android's optional "All files access" from the banner in the
+          browser; moves then use direct file operations into exactly the
+          chosen folder and the media library is rescanned. Without it, the
+          previous Android media-folder rules still apply.
+
+          ## v1.1.26 · download backups back to the device
 
           In the 雲端 tab, long-press to select backups and choose
           "下載回本機" in the top-right menu. Files download in the background
@@ -364,9 +379,9 @@ jobs:
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.apk --clobber
-            gh release edit "$TAG" --title "My Player v1.1.26 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+            gh release edit "$TAG" --title "My Player v1.1.27 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
           else
-            gh release create "$TAG" dist/*.apk --title "My Player v1.1.26 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+            gh release create "$TAG" dist/*.apk --title "My Player v1.1.27 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
           fi
           gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name' | while IFS= read -r old_tag; do
             if [[ -n "$old_tag" && "$old_tag" != "$TAG" ]]; then

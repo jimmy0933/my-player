@@ -850,95 +850,194 @@ fun FolderDestinationDialog(
     folders: List<String>, operation: String, entries: List<LocalMedia>,
     onDismiss: () -> Unit, onApply: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val defaults = listOf("DCIM/Camera", "Movies", "Movies/MyPlayer", "Pictures",
         "Pictures/MyPlayer", "Download")
-    val choices = (defaults + folders).distinct().sorted()
+    var created by remember { mutableStateOf(emptyList<String>()) }
+    val choices = (defaults + folders + created).distinct().sorted()
+    // Open where the selected files already are, like a file explorer.
     var destination by remember(operation) {
-        mutableStateOf(if (operation == "移動") "Movies/MyPlayer" else "Pictures/MyPlayer")
+        mutableStateOf(FolderNavigation.normalize(entries.firstOrNull()?.relativePath.orEmpty())
+            .ifBlank { if (operation == "移動") "Movies/MyPlayer" else "Pictures/MyPlayer" })
+    }
+    // Re-check "All files access" when returning from Android settings.
+    var allFiles by remember { mutableStateOf(MediaOperations.hasAllFilesAccess()) }
+    var resumeTick by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                allFiles = MediaOperations.hasAllFilesAccess()
+                resumeTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val browsing = FolderNavigation.normalize(destination)
+    val subfolders = remember(choices, browsing, allFiles, resumeTick) {
+        val known = FolderNavigation.children(choices, browsing).map { it.name }
+        val real = if (allFiles) runCatching { MediaOperations.listDirectories(browsing) }
+            .getOrDefault(emptyList()) else emptyList()
+        (known + real).distinct().sortedWith(String.CASE_INSENSITIVE_ORDER)
     }
     val actualTargets = remember(destination, entries) {
         entries.map { entry -> entry.isVideo to MediaOperations.cleanFolder(destination, entry.isVideo) }
             .distinct()
     }
-    val redirected = actualTargets.any { (_, actual) ->
-        actual.trimEnd('/') != destination.trim().trim('/').replace('\\', '/')
+    // With all-files access the files go exactly where the user is browsing.
+    val redirected = !allFiles && actualTargets.any { (_, actual) ->
+        actual.trimEnd('/') != browsing
     }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("選擇${operation}的目的資料夾") },
-        text = {
-            Column {
-                Text("選擇資料夾後會顯示真正的目的地。Android 限制影片與照片只能放在支援的媒體目錄。",
-                    color = UiColors.Subtle, style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(value = destination, onValueChange = { destination = it },
-                    label = { Text("目的資料夾") }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(6.dp))
-                if (actualTargets.isNotEmpty()) {
-                    Text("實際儲存位置：", color = if (redirected) Color(0xFFFFD18A) else UiColors.Mint,
-                        style = MaterialTheme.typography.labelMedium)
-                    actualTargets.forEach { (video, path) ->
-                        Text("${if (video) "影片" else "照片"}：$path",
-                            color = Color.White, style = MaterialTheme.typography.bodySmall,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                    if (redirected) {
-                        Text("原路徑不支援此媒體類型，已改放合法媒體資料夾；確認後才執行。",
-                            color = Color(0xFFFFD18A), style = MaterialTheme.typography.labelSmall)
+    var newFolderOpen by remember { mutableStateOf(false) }
+    val verb = if (operation == "移動") "移到這裡" else "複製到這裡"
+
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(Modifier.fillMaxSize(), color = UiColors.Background) {
+            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                // Title bar
+                Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "取消", tint = Color.White) }
+                    Text("${operation} ${entries.size} 個項目到…", color = Color.White,
+                        fontWeight = FontWeight.SemiBold, fontSize = 18.sp,
+                        modifier = Modifier.weight(1f), maxLines = 1)
+                    IconButton(onClick = { newFolderOpen = true }) {
+                        Icon(Icons.Default.CreateNewFolder, "新增資料夾", tint = UiColors.Mint)
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                // Browse like a file explorer: breadcrumb above, subfolders of the
-                // current level below. Tapping a folder enters it and selects it.
-                val browsing = FolderNavigation.normalize(destination)
-                val subfolders = remember(choices, browsing) {
-                    FolderNavigation.children(choices, browsing)
+                // Address bar: storage icon + clickable path
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 10.dp)
+                        .clip(RoundedCornerShape(10.dp)).background(UiColors.Panel)
+                        .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.PhoneAndroid, null, tint = UiColors.Subtle,
+                        modifier = Modifier.size(18.dp))
+                    val crumbScroll = rememberScrollState()
+                    LaunchedEffect(browsing) { crumbScroll.scrollTo(crumbScroll.maxValue) }
+                    FolderBreadcrumbs(
+                        current = browsing,
+                        onNavigate = { destination = it },
+                        modifier = Modifier.weight(1f).horizontalScroll(crumbScroll)
+                    )
                 }
-                FolderBreadcrumbs(
-                    current = browsing,
-                    onNavigate = { destination = it },
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                )
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 210.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (!allFiles) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(10.dp)
+                            .clip(RoundedCornerShape(10.dp)).background(Color(0x33FFD18A))
+                            .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("要把影片放在 Movies 以外（Download、自建資料夾等），請開啟「所有檔案存取權」。",
+                            color = Color(0xFFFFD18A), style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f))
+                        TextButton(onClick = {
+                            val app = android.content.Intent(
+                                android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                android.net.Uri.parse("package:${context.packageName}"))
+                            runCatching { context.startActivity(app) }.onFailure {
+                                runCatching { context.startActivity(android.content.Intent(
+                                    android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+                            }
+                        }) { Text("開啟", color = UiColors.Mint) }
+                    }
+                } else Spacer(Modifier.height(8.dp))
+                // Folder list
+                LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                     if (browsing.isNotEmpty()) {
                         item(key = "up") {
-                            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                            Row(Modifier.fillMaxWidth()
                                 .clickable { destination = FolderNavigation.parent(browsing) }
-                                .padding(9.dp),
+                                .padding(horizontal = 18.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.ArrowUpward, null, tint = UiColors.Subtle)
-                                Spacer(Modifier.width(8.dp))
-                                Text("上一層", color = UiColors.Subtle)
+                                Icon(Icons.Default.DriveFolderUpload, null, tint = UiColors.Subtle,
+                                    modifier = Modifier.size(28.dp))
+                                Spacer(Modifier.width(16.dp))
+                                Text("上一層", color = UiColors.Subtle, fontSize = 16.sp)
                             }
                         }
                     }
-                    items(subfolders, key = { it.path }) { child ->
-                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                            .clickable { destination = child.path }.padding(9.dp),
+                    items(subfolders, key = { it }) { name ->
+                        Row(Modifier.fillMaxWidth()
+                            .clickable { destination = if (browsing.isEmpty()) name else "$browsing/$name" }
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Folder, null, tint = UiColors.Mint)
-                            Spacer(Modifier.width(8.dp))
-                            Text(child.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f))
+                            Icon(Icons.Default.Folder, null, tint = Color(0xFFFFC857),
+                                modifier = Modifier.size(28.dp))
+                            Spacer(Modifier.width(16.dp))
+                            Text(name, color = Color.White, fontSize = 16.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                             Icon(Icons.Default.ChevronRight, null, tint = UiColors.Subtle)
                         }
+                        HorizontalDivider(Modifier.padding(start = 62.dp), color = UiColors.Panel)
                     }
                     if (subfolders.isEmpty()) {
                         item(key = "none") {
-                            Text("沒有子資料夾", color = UiColors.Subtle,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(9.dp))
+                            Text("此資料夾沒有子資料夾，可直接${verb}，或按右上角新增資料夾。",
+                                color = UiColors.Subtle, style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(20.dp))
                         }
                     }
                 }
+                // Bottom bar: final location + actions
+                Column(Modifier.fillMaxWidth().background(UiColors.Panel).padding(14.dp)) {
+                    if (allFiles) {
+                        Text("目的地：內部儲存空間/${browsing}", color = UiColors.Mint,
+                            style = MaterialTheme.typography.bodySmall, maxLines = 2,
+                            overflow = TextOverflow.Ellipsis)
+                    } else {
+                        actualTargets.forEach { (video, path) ->
+                            Text("${if (video) "影片" else "照片"}目的地：$path",
+                                color = if (redirected) Color(0xFFFFD18A) else UiColors.Mint,
+                                style = MaterialTheme.typography.bodySmall, maxLines = 2,
+                                overflow = TextOverflow.Ellipsis)
+                        }
+                        if (redirected) {
+                            Text("未開啟所有檔案存取權，Android 只允許放在媒體資料夾，已自動改放上方位置。",
+                                color = Color(0xFFFFD18A), style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = onDismiss) { Text("取消") }
+                        Spacer(Modifier.width(8.dp))
+                        Button(enabled = browsing.isNotBlank() || allFiles,
+                            onClick = { onApply(browsing) }) { Text(verb) }
+                    }
+                }
             }
-        },
-        confirmButton = {
-            TextButton(enabled = destination.isNotBlank(),
-                onClick = { onApply(destination) }) { Text("確認位置並$operation") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    )
+        }
+    }
+
+    if (newFolderOpen) {
+        var name by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { newFolderOpen = false },
+            title = { Text("新增資料夾") },
+            text = {
+                OutlinedTextField(value = name, onValueChange = { name = it },
+                    singleLine = true, label = { Text("資料夾名稱") })
+            },
+            confirmButton = {
+                TextButton(enabled = FolderNavigation.normalize(name).isNotBlank(), onClick = {
+                    val path = FolderNavigation.normalize(
+                        if (browsing.isEmpty()) name else "$browsing/$name")
+                    if (allFiles) runCatching {
+                        java.io.File(MediaOperations.storageRoot(), path).mkdirs()
+                    }
+                    created = created + path
+                    destination = path
+                    newFolderOpen = false
+                }) { Text("建立並進入") }
+            },
+            dismissButton = { TextButton(onClick = { newFolderOpen = false }) { Text("取消") } }
+        )
+    }
 }
 
 fun readableSize(size: Long): String = when {

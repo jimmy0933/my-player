@@ -645,7 +645,19 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             onApply = { target ->
                 showFolderPicker = false
                 val source = operationItems
-                if (operation == "移動") {
+                if (MediaOperations.hasAllFilesAccess() &&
+                    source.any { !MediaOperations.isNativeFolder(target, it.isVideo) }) {
+                    // Outside Android's media folders: plain file move/copy (all-files access).
+                    scope.launch {
+                        notice = "${operation}中：${source.size} 個檔案"
+                        val (ok, failures) = MediaOperations.fileTransfer(
+                            context, source, target, move = operation == "移動")
+                        notice = "${operation}完成：成功 $ok 個，失敗 ${failures.size} 個"
+                        if (failures.isNotEmpty()) operationErrors = failures
+                        selected = emptySet()
+                        refresh()
+                    }
+                } else if (operation == "移動") {
                     moveTarget = target
                     movedCount = 0
                     moveErrors = emptyList()

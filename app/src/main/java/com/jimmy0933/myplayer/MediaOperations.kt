@@ -100,6 +100,103 @@ object MediaOperations {
         Result(copied, failed)
     }
 
+    /** Android's "All files access": lets move/copy target any folder, not just media roots. */
+    fun hasAllFilesAccess(): Boolean = android.os.Environment.isExternalStorageManager()
+
+    fun storageRoot(): java.io.File = android.os.Environment.getExternalStorageDirectory()
+
+    /** Real subfolders on internal storage (needs all-files access), hiding system/dot folders. */
+    fun listDirectories(folder: String): List<String> {
+        val dir = java.io.File(storageRoot(), FolderNavigation.normalize(folder))
+        return dir.listFiles()?.filter { file ->
+            file.isDirectory && !file.name.startsWith(".") &&
+                !(folder.isBlank() && file.name == "Android")
+        }?.map { it.name }?.sortedWith(String.CASE_INSENSITIVE_ORDER).orEmpty()
+    }
+
+    /** True when MediaStore itself can place this media type in [folder]. */
+    fun isNativeFolder(folder: String, isVideo: Boolean): Boolean =
+        cleanFolder(folder, isVideo).trimEnd('/') == FolderNavigation.normalize(folder)
+
+    private fun absolutePath(context: Context, item: LocalMedia): java.io.File {
+        val data = runCatching {
+            context.contentResolver.query(item.uri, arrayOf(MediaStore.MediaColumns.DATA),
+                null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        }.getOrNull()
+        return if (!data.isNullOrBlank()) java.io.File(data)
+            else java.io.File(java.io.File(storageRoot(), item.relativePath), item.name)
+    }
+
+    private fun freeName(dir: java.io.File, name: String): java.io.File {
+        var candidate = java.io.File(dir, name)
+        val base = name.substringBeforeLast('.', name)
+        val ext = name.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
+        var n = 1
+        while (candidate.exists()) candidate = java.io.File(dir, "$base ($n)$ext").also { n++ }
+        return candidate
+    }
+
+    private suspend fun scan(context: Context, paths: List<String>) {
+        if (paths.isEmpty()) return
+        kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+            var left = paths.size
+            android.media.MediaScannerConnection.scanFile(context, paths.toTypedArray(), null) { _, _ ->
+                synchronized(this) {
+                    left--
+                    if (left == 0 && cont.isActive) cont.resume(Unit) {}
+                }
+            }
+        }
+    }
+
+    /**
+     * Moves or copies with plain file operations into exactly [folder] (any folder
+     * on internal storage), then lets the media scanner update the library.
+     * Requires all-files access.
+     */
+    suspend fun fileTransfer(
+        context: Context, entries: List<LocalMedia>, folder: String, move: Boolean
+    ): Pair<Int, List<String>> = withContext(Dispatchers.IO) {
+        val target = java.io.File(storageRoot(), FolderNavigation.normalize(folder))
+        val failures = mutableListOf<String>()
+        val changed = mutableListOf<String>()
+        var ok = 0
+        if (!target.isDirectory && !target.mkdirs()) {
+            return@withContext 0 to listOf("無法建立資料夾：${target.path}")
+        }
+        for (item in entries) {
+            try {
+                val source = absolutePath(context, item)
+                require(source.isFile) { "找不到原始檔" }
+                if (move && source.parentFile?.canonicalPath == target.canonicalPath) { ok++; continue }
+                val destination = freeName(target, source.name)
+                if (move && source.renameTo(destination)) {
+                    changed += source.path
+                } else {
+                    source.inputStream().use { input ->
+                        destination.outputStream().use { input.copyTo(it, 256 * 1024) }
+                    }
+                    if (destination.length() != source.length()) {
+                        destination.delete()
+                        error("複製後大小不符")
+                    }
+                    if (move) {
+                        // Remove the old MediaStore row and file together.
+                        runCatching { context.contentResolver.delete(item.uri, null, null) }
+                        if (source.exists()) source.delete()
+                        changed += source.path
+                    }
+                }
+                changed += destination.path
+                ok++
+            } catch (e: Exception) {
+                failures += "${item.name}：${e.message ?: e.javaClass.simpleName}"
+            }
+        }
+        scan(context, changed)
+        ok to failures
+    }
+
     fun cleanFolder(value: String, isVideo: Boolean): String {
         val path = value.replace('\\', '/').trim().trim('/')
         val safe = path.split('/').filter { it.isNotBlank() && it != "." && it != ".." }
