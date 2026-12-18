@@ -151,6 +151,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     var cloudLoading by remember { mutableStateOf(false) }
     var cloudStatus by remember { mutableStateOf("") }
     var cloudTrashItems by remember { mutableStateOf(emptyList<LocalMedia>()) }
+    var cloudFolder by remember { mutableStateOf("") }
     var pendingCloudAction by remember { mutableStateOf<(suspend (String) -> Unit)?>(null) }
 
     LaunchedEffect(externalRequest?.requestId) {
@@ -204,15 +205,19 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
         onDispose { activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     }
-    val visible = remember(gallery, cloudMedia, typeFilter, browserMode, folder, search, sort, favorites) {
+    val visible = remember(gallery, cloudMedia, cloudFolder, typeFilter, browserMode, folder, search, sort, favorites) {
         (if (browserMode == "雲端") cloudMedia else gallery).filter { item ->
             val isType = when (typeFilter) {
                 "影片" -> item.isVideo
                 "照片" -> !item.isVideo
                 else -> true
             }
-            val isFolder = browserMode != "資料夾" ||
-                FolderNavigation.isDirect(item.relativePath, folder)
+            val isFolder = when (browserMode) {
+                "資料夾" -> FolderNavigation.isDirect(item.relativePath, folder)
+                // Search in the cloud tab looks through every cloud folder.
+                "雲端" -> search.isNotBlank() || FolderNavigation.isDirect(item.relativePath, cloudFolder)
+                else -> true
+            }
             val isFavorite = browserMode != "收藏" || item.key in favorites
             val isSearch = search.isBlank() ||
                 item.name.contains(search, ignoreCase = true) ||
@@ -289,7 +294,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         ActivityResultContracts.RequestPermission()) { }
     fun startBackup(items: List<LocalMedia>) {
         val local = items.filter { !CloudDrive.isCloud(it) }.distinctBy { it.key }
-        if (local.isEmpty()) return
+        if (local.isEmpty()) { notice = "沒有可備份的本機檔案"; return }
         withCloud {
             if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(
                     Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -298,6 +303,18 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             CloudBackupWorker.enqueue(context, local)
             selected = emptySet()
             notice = "已加入雲端備份：${local.size} 個（背景上傳，已備份的會略過）"
+        }
+    }
+    fun startRestore(items: List<LocalMedia>) {
+        if (items.isEmpty()) { notice = "沒有可下載的雲端檔案"; return }
+        withCloud {
+            if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(
+                    Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            CloudRestoreWorker.enqueue(context, items)
+            selected = emptySet()
+            notice = "已加入下載：${items.size} 個（背景下載回原資料夾，本機已有的會略過）"
         }
     }
     // Background upload progress: shown in the cloud tab, final result as a notice once.
@@ -470,6 +487,10 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
 
     val inViewer = viewerItems?.getOrNull(viewerIndex)
     BackHandler(inViewer != null) { closeViewer() }
+    BackHandler(inViewer == null && browserMode == "雲端" && cloudFolder.isNotBlank()) {
+        cloudFolder = FolderNavigation.parent(cloudFolder)
+        selected = emptySet()
+    }
     BackHandler(inViewer == null && browserMode == "資料夾" && folder.isNotBlank()) {
         folder = FolderNavigation.parent(folder)
         prefs.edit().putString("gallery_folder", folder).apply()
@@ -566,6 +587,17 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             cloudStatus = cloudStatus,
             cloudLoading = cloudLoading,
             onCloudConnect = { loadCloud() },
+            cloudAll = cloudMedia,
+            cloudFolder = cloudFolder,
+            onCloudFolder = { cloudFolder = FolderNavigation.normalize(it); selected = emptySet() },
+            onFolderAction = { path, kind ->
+                fun inside(item: LocalMedia): Boolean {
+                    val p = FolderNavigation.normalize(item.relativePath)
+                    return p == path || p.startsWith("$path/")
+                }
+                if (kind == "備份") startBackup(gallery.filter(::inside))
+                else startRestore(cloudMedia.filter(::inside))
+            },
             onMode = {
                 browserMode = it
                 folder = ""
@@ -610,15 +642,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                     val chosen = cloudMedia.filter { it.key in selected }
                     when (kind) {
                         "刪除" -> cloudTrashItems = chosen
-                        "下載" -> if (chosen.isNotEmpty()) withCloud {
-                            if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(
-                                    Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            }
-                            CloudRestoreWorker.enqueue(context, chosen)
-                            selected = emptySet()
-                            notice = "已加入下載：${chosen.size} 個（背景下載回原資料夾，本機已有的會略過）"
-                        }
+                        "下載" -> startRestore(chosen)
                         else -> notice = "雲端備份不支援${kind}"
                     }
                     return@GalleryScreen

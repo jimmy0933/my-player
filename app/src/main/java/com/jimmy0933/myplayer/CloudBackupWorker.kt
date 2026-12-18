@@ -104,6 +104,7 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
         val items = MediaLibrary.load(context).filter { it.key in keys }
         // Items deleted locally since they were queued are simply dropped.
         prefs.edit().putStringSet(QUEUE, items.map { it.key }.toSet()).apply()
+        val folderCache = mutableMapOf<String, String>()
         var done = 0
         var skipped = 0
         var failed = 0
@@ -112,7 +113,9 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
             if (isStopped) break
             if (!CloudDrive.alreadyBackedUp(item, cloud)) {
                 try {
-                    CloudDrive.upload(context, item, folder,
+                    val target = CloudDrive.ensurePath(
+                        CloudDrive.tokenBlocking(context), folder, item.relativePath, folderCache)
+                    CloudDrive.upload(context, item, target,
                         tokenProvider = { CloudDrive.tokenBlocking(context) }
                     ) { sent, total ->
                         val percent = ((sent * 100) / total.coerceAtLeast(1)).toInt()

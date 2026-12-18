@@ -92,9 +92,18 @@ fun GalleryScreen(
     onOpenSettings: () -> Unit,
     cloudStatus: String = "",
     cloudLoading: Boolean = false,
-    onCloudConnect: () -> Unit = {}
+    onCloudConnect: () -> Unit = {},
+    cloudAll: List<LocalMedia> = emptyList(),
+    cloudFolder: String = "",
+    onCloudFolder: (String) -> Unit = {},
+    /** Whole-folder action: "備份" (local tab) or "下載" (cloud tab), path includes subfolders. */
+    onFolderAction: (String, String) -> Unit = { _, _ -> }
 ) {
     val cloudMode = browserMode == "雲端"
+    // The cloud tab browses Drive backups folder by folder, like the local folder tab.
+    val folderMode = browserMode == "資料夾" || cloudMode
+    val shownFolder = if (cloudMode) cloudFolder else folder
+    val goFolder: (String) -> Unit = if (cloudMode) onCloudFolder else onFolder
     var menuOpen by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(search.isNotBlank()) }
     val context = LocalContext.current
@@ -109,8 +118,9 @@ fun GalleryScreen(
     val selectionMode = GallerySelection.active(selected)
     val allFavorited = selectionMode && selected.all { it in favorites }
     // MediaStore directories only: root -> immediate child -> next level.
-    val childFolders = remember(allMedia, folder) {
-        FolderNavigation.children(allMedia.map { it.relativePath }, folder)
+    val childFolders = remember(allMedia, folder, cloudAll, cloudFolder, cloudMode) {
+        if (cloudMode) FolderNavigation.children(cloudAll.map { it.relativePath }, cloudFolder)
+        else FolderNavigation.children(allMedia.map { it.relativePath }, folder)
     }.sortedWith(
         compareByDescending<FolderNavigation.Child> { it.path in favoriteFolders }
             .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
@@ -138,7 +148,7 @@ fun GalleryScreen(
     }
     var restoredScrollContext by remember { mutableStateOf<String?>(null) }
     val itemCount = visibleMedia.size +
-        if (browserMode == "資料夾") childFolders.size else 0
+        if (folderMode) childFolders.size else 0
 
     fun saveScrollPosition() {
         prefs.edit().putString("gallery_scroll_key", scrollContext)
@@ -182,7 +192,7 @@ fun GalleryScreen(
             val mediaIndex = visibleMedia.indexOfFirst { it.key == focusOnReturnKey }
             if (mediaIndex >= 0) {
                 val gridIndex = mediaIndex +
-                    if (browserMode == "資料夾") childFolders.size else 0
+                    if (folderMode) childFolders.size else 0
                 if (gridState.layoutInfo.visibleItemsInfo.none { it.index == gridIndex }) {
                     gridState.scrollToItem(gridIndex)
                 }
@@ -297,6 +307,16 @@ fun GalleryScreen(
                             onClick = { menuOpen = false; onSort(choice) }
                         )
                     }
+                    if (!selectionMode && folderMode && shownFolder.isNotBlank()) {
+                        DropdownMenuItem(
+                            text = { Text(if (cloudMode) "下載整個「${shownFolder.substringAfterLast('/')}」回本機"
+                                else "備份整個「${shownFolder.substringAfterLast('/')}」（含子資料夾）") },
+                            leadingIcon = { Icon(if (cloudMode) Icons.Default.CloudDownload
+                                else Icons.Default.CloudUpload, null) },
+                            onClick = { menuOpen = false
+                                onFolderAction(shownFolder, if (cloudMode) "下載" else "備份") }
+                        )
+                    }
                     if (!selectionMode && !cloudMode && visibleMedia.isNotEmpty()) {
                         DropdownMenuItem(
                             text = { Text("備份目前列表到 Google 雲端（${visibleMedia.size}）") },
@@ -369,7 +389,7 @@ fun GalleryScreen(
             }
         }
 
-        if (browserMode == "資料夾") {
+        if (folderMode) {
             // Always display which level is open. Back goes one directory, not
             // all the way to root, and root is the initial folder view.
             Row(
@@ -377,10 +397,11 @@ fun GalleryScreen(
                     .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (folder.isNotBlank()) {
+                if (shownFolder.isNotBlank()) {
                     IconButton(
                         onClick = {
-                            onFolder(FolderNavigation.parent(folder))
+                            if (cloudMode) onCloudFolder(FolderNavigation.parent(cloudFolder))
+                            else onFolder(FolderNavigation.parent(folder))
                             onClearSelection()
                         },
                         modifier = Modifier.size(38.dp)
@@ -389,16 +410,17 @@ fun GalleryScreen(
                             modifier = Modifier.size(21.dp))
                     }
                 } else {
-                    Icon(Icons.Default.Storage, null, tint = UiColors.Mint,
+                    Icon(if (cloudMode) Icons.Default.Cloud else Icons.Default.Storage, null, tint = UiColors.Mint,
                         modifier = Modifier.padding(start = 10.dp).size(21.dp))
                     Spacer(Modifier.width(7.dp))
                 }
                 // Explorer-style breadcrumb: every level is tappable, root first.
                 val crumbScroll = rememberScrollState()
-                LaunchedEffect(folder) { crumbScroll.scrollTo(crumbScroll.maxValue) }
+                LaunchedEffect(shownFolder) { crumbScroll.scrollTo(crumbScroll.maxValue) }
                 FolderBreadcrumbs(
-                    current = folder,
-                    onNavigate = { onFolder(it); onClearSelection() },
+                    current = shownFolder,
+                    rootName = if (cloudMode) "Google 雲端" else "內部儲存空間",
+                    onNavigate = { goFolder(it); onClearSelection() },
                     modifier = Modifier.weight(1f).horizontalScroll(crumbScroll)
                 )
             }
@@ -433,7 +455,7 @@ fun GalleryScreen(
         ) {
             Box(Modifier.fillMaxSize()) {
             when {
-                cloudMode && visibleMedia.isEmpty() -> EmptyGallery(
+                cloudMode && cloudAll.isEmpty() -> EmptyGallery(
                     Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                     when {
                         cloudLoading -> "正在讀取 Google 雲端…"
@@ -455,7 +477,7 @@ fun GalleryScreen(
                             Button(onClick = onRequestPermission) { Text("授權讀取") }
                         }
                     }
-                browserMode == "資料夾" -> {
+                folderMode -> {
                     if (childFolders.isEmpty() && visibleMedia.isEmpty()) {
                         EmptyGallery(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), "此資料夾沒有可讀取的照片或影片")
                     } else {
@@ -481,7 +503,7 @@ fun GalleryScreen(
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(UiColors.Panel)
                                         .clickable {
-                                            onFolder(entry.path)
+                                            goFolder(entry.path)
                                             onClearSelection()
                                         }
                                         .padding(
@@ -515,7 +537,18 @@ fun GalleryScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    IconButton(onClick = { onFavoriteFolder(entry.path) }) {
+                                    // Whole folder (with subfolders): back up locally, download from cloud.
+                                    IconButton(onClick = {
+                                        onFolderAction(entry.path, if (cloudMode) "下載" else "備份")
+                                    }) {
+                                        Icon(
+                                            if (cloudMode) Icons.Default.CloudDownload
+                                            else Icons.Default.CloudUpload,
+                                            if (cloudMode) "下載整個資料夾" else "備份整個資料夾到 Google 雲端",
+                                            tint = UiColors.Subtle
+                                        )
+                                    }
+                                    if (!cloudMode) IconButton(onClick = { onFavoriteFolder(entry.path) }) {
                                         Icon(
                                             if (entry.path in favoriteFolders) Icons.Default.Star
                                             else Icons.Default.StarBorder,
@@ -614,8 +647,11 @@ private fun galleryIsEmpty(items: List<LocalMedia>) = items.isEmpty()
 
 /** Root › level › level; the current level is white, the rest are links. */
 @Composable
-private fun FolderBreadcrumbs(current: String, onNavigate: (String) -> Unit, modifier: Modifier = Modifier) {
-    val crumbs = FolderNavigation.breadcrumbs(current)
+private fun FolderBreadcrumbs(
+    current: String, onNavigate: (String) -> Unit, modifier: Modifier = Modifier,
+    rootName: String = "內部儲存空間"
+) {
+    val crumbs = FolderNavigation.breadcrumbs(current, rootName)
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         crumbs.forEachIndexed { index, crumb ->
             val last = index == crumbs.lastIndex

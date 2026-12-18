@@ -148,12 +148,43 @@ object CloudDrive {
         return created.getString("id")
     }
 
-    /** Every non-trashed photo and video in the backup folder. */
+    private fun quoteName(name: String) = name.replace("\\", "\\\\").replace("'", "\\'")
+
+    /**
+     * Finds or creates the Drive folder mirroring a local RELATIVE_PATH
+     * (e.g. "DCIM/Camera/") under the backup folder, so Drive shows the same
+     * folder tree as the phone. [cache] maps paths to folder ids for one run.
+     */
+    fun ensurePath(token: String, rootId: String, relativePath: String,
+                   cache: MutableMap<String, String>): String {
+        var parent = rootId
+        var path = ""
+        for (part in FolderNavigation.normalize(relativePath).split('/').filter { it.isNotEmpty() }) {
+            path = if (path.isEmpty()) part else "$path/$part"
+            val known = cache[path]
+            if (known != null) { parent = known; continue }
+            val query = "name = '${quoteName(part)}' and mimeType = '$FOLDER_MIME' " +
+                "and '$parent' in parents and trashed = false"
+            val found = jsonRequest("$API/files?q=${q(query)}&fields=files(id)",
+                "GET", token, null).optJSONArray("files")
+            parent = if (found != null && found.length() > 0) found.getJSONObject(0).getString("id")
+                else jsonRequest("$API/files?fields=id", "POST", token, JSONObject()
+                    .put("name", part).put("mimeType", FOLDER_MIME)
+                    .put("parents", org.json.JSONArray().put(parent))).getString("id")
+            cache[path] = parent
+        }
+        return parent
+    }
+
+    /**
+     * Every non-trashed photo and video My Player backed up, in any subfolder.
+     * Folder grouping in the app comes from each file's original relative path.
+     */
     fun list(token: String): List<LocalMedia> {
-        val folder = folderId(token)
+        folderId(token)
         val fields = "nextPageToken,files(id,name,mimeType,size,createdTime,thumbnailLink," +
             "appProperties,videoMediaMetadata(durationMillis))"
-        val query = "'$folder' in parents and trashed = false"
+        val query = "mimeType != '$FOLDER_MIME' and trashed = false"
         val all = mutableListOf<LocalMedia>()
         var page: String? = null
         do {
