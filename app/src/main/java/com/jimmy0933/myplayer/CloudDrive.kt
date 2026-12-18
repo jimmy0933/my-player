@@ -268,6 +268,61 @@ object CloudDrive {
         }
     }
 
+    /**
+     * Downloads a backup into the shared media library, back into the folder it
+     * was backed up from (or My Player's own folder). Returns the new item's URI.
+     */
+    fun download(
+        context: Context,
+        media: LocalMedia,
+        token: String,
+        onProgress: (Long, Long) -> Unit
+    ): Uri {
+        val resolver = context.contentResolver
+        val folder = MediaOperations.cleanFolder(media.relativePath, media.isVideo)
+        val collection = if (media.isVideo) android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            else android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, media.name)
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE,
+                media.mime.ifBlank { if (media.isVideo) "video/mp4" else "image/jpeg" })
+            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, folder)
+            put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val target = resolver.insert(collection, values) ?: throw IOException("無法建立本機檔案")
+        try {
+            val connection = open(media.uri.toString(), "GET", token)
+            try {
+                if (connection.responseCode !in 200..299) connection.readBody()
+                val total = media.size.takeIf { it > 0 } ?: connection.contentLengthLong
+                connection.inputStream.use { input ->
+                    (resolver.openOutputStream(target, "w") ?: throw IOException("無法寫入本機檔案"))
+                        .use { output ->
+                            val buffer = ByteArray(256 * 1024)
+                            var received = 0L
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                output.write(buffer, 0, read)
+                                received += read
+                                onProgress(received, total)
+                            }
+                            if (total > 0 && received < total) throw IOException("下載中斷")
+                        }
+                }
+            } finally {
+                connection.disconnect()
+            }
+            resolver.update(target, android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+            }, null, null)
+            return target
+        } catch (e: Exception) {
+            runCatching { resolver.delete(target, null, null) }
+            throw e
+        }
+    }
+
     /** ExoPlayer that sends a fresh Google token with every Drive request. */
     @OptIn(UnstableApi::class)
     fun newPlayer(context: Context, media: LocalMedia): ExoPlayer {

@@ -265,6 +265,11 @@ fun GalleryScreen(
                     if (selectionMode) {
                         if (cloudMode) {
                             DropdownMenuItem(
+                                text = { Text("下載回本機（${selected.size}）") },
+                                leadingIcon = { Icon(Icons.Default.CloudDownload, null) },
+                                onClick = { menuOpen = false; onFileAction("下載") }
+                            )
+                            DropdownMenuItem(
                                 text = { Text("從 Google 雲端刪除（${selected.size}）") },
                                 leadingIcon = { Icon(Icons.Default.DeleteOutline, null) },
                                 onClick = { menuOpen = false; onFileAction("刪除") }

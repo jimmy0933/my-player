@@ -305,6 +305,35 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(CloudBackupWorker.WORK_NAME)
     }.collectAsState(initial = emptyList())
     val backupInfo = backupInfos.lastOrNull()
+    val restoreInfos by remember(context) {
+        WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(CloudRestoreWorker.WORK_NAME)
+    }.collectAsState(initial = emptyList())
+    val restoreInfo = restoreInfos.lastOrNull()
+    LaunchedEffect(restoreInfo?.id, restoreInfo?.state, restoreInfo?.progress) {
+        val info = restoreInfo ?: return@LaunchedEffect
+        when (info.state) {
+            WorkInfo.State.RUNNING -> {
+                val p = info.progress
+                val total = p.getInt(CloudBackupWorker.TOTAL, 0)
+                if (total > 0) cloudStatus = "下載中 ${p.getInt(CloudBackupWorker.DONE, 0) + 1}/$total · " +
+                    "${p.getInt(CloudBackupWorker.PERCENT, 0)}% · ${p.getString(CloudBackupWorker.CURRENT).orEmpty()}"
+            }
+            WorkInfo.State.SUCCEEDED, WorkInfo.State.FAILED -> {
+                if (prefs.getString("cloud_restore_reported", null) != info.id.toString()) {
+                    prefs.edit().putString("cloud_restore_reported", info.id.toString()).apply()
+                    val out = info.outputData
+                    val error = out.getString(CloudBackupWorker.ERROR).orEmpty()
+                    notice = "下載回本機完成：${out.getInt(CloudBackupWorker.DONE, 0)} 個，" +
+                        "本機已有略過 ${out.getInt(CloudBackupWorker.SKIPPED, 0)} 個" +
+                        (out.getInt(CloudBackupWorker.FAILED, 0).takeIf { it > 0 }?.let { "，失敗 $it 個" } ?: "") +
+                        (if (error.isNotBlank()) "\n$error" else "")
+                    cloudStatus = "Google 雲端 · ${cloudMedia.size} 個備份"
+                    refresh()
+                }
+            }
+            else -> Unit
+        }
+    }
     LaunchedEffect(backupInfo?.id, backupInfo?.state, backupInfo?.progress) {
         val info = backupInfo ?: return@LaunchedEffect
         when (info.state) {
@@ -577,9 +606,21 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             onClearSelection = { selected = emptySet() },
             onFileAction = { kind ->
                 if (browserMode == "雲端") {
-                    // Cloud items: only delete (to Drive's trash) applies.
-                    if (kind == "刪除") cloudTrashItems = cloudMedia.filter { it.key in selected }
-                    else notice = "雲端備份不支援${kind}"
+                    // Cloud items: download back to the device, or delete (to Drive's trash).
+                    val chosen = cloudMedia.filter { it.key in selected }
+                    when (kind) {
+                        "刪除" -> cloudTrashItems = chosen
+                        "下載" -> if (chosen.isNotEmpty()) withCloud {
+                            if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(
+                                    Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                            CloudRestoreWorker.enqueue(context, chosen)
+                            selected = emptySet()
+                            notice = "已加入下載：${chosen.size} 個（背景下載回原資料夾，本機已有的會略過）"
+                        }
+                        else -> notice = "雲端備份不支援${kind}"
+                    }
                     return@GalleryScreen
                 }
                 when (kind) {
