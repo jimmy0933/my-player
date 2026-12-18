@@ -74,6 +74,12 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setProgress(100, percent.coerceIn(0, 100), percent < 0)
+            // Tap opens My Player; 取消 stops this run (the queue is kept for next time).
+            .setContentIntent(android.app.PendingIntent.getActivity(applicationContext, 0,
+                applicationContext.packageManager.getLaunchIntentForPackage(applicationContext.packageName),
+                android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT))
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "取消",
+                WorkManager.getInstance(applicationContext).createCancelPendingIntent(id))
             .build()
         return if (Build.VERSION.SDK_INT >= 29)
             ForegroundInfo(NOTIFICATION_ID, built, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
@@ -86,6 +92,7 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
         AppLog.init(context)
         AppLog.i(javaClass.simpleName, "開始（第 ${runAttemptCount + 1} 次）")
         runCatching { setForeground(notification("準備中…", -1)) }
+            .onFailure { AppLog.e(javaClass.simpleName, "無法以前景服務執行（離開 App 後可能被系統暫停）", it) }
         val token = try {
             CloudDrive.token(context)
         } catch (e: CloudAuthRequired) {
@@ -136,6 +143,8 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
                     CloudDrive.upload(context, item, target,
                         tokenProvider = { CloudDrive.tokenBlocking(context) }
                     ) { sent, total ->
+                        // Cancel (notification or in-app) stops mid-file, not after it.
+                        if (isStopped) throw java.io.InterruptedIOException("已取消")
                         val percent = ((sent * 100) / total.coerceAtLeast(1)).toInt()
                         runCatching {
                             setForegroundAsync(notification(

@@ -367,6 +367,24 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(CloudRestoreWorker.WORK_NAME)
     }.collectAsState(initial = emptyList())
     val restoreInfo = restoreInfos.lastOrNull()
+    /** Text + fraction (-1 = indeterminate) for the in-app transfer bar; null when idle. */
+    fun transferLine(info: WorkInfo?, verb: String): Pair<String, Float>? {
+        if (info == null) return null
+        return when (info.state) {
+            WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> "$verb 等待網路或系統排程…" to -1f
+            WorkInfo.State.RUNNING -> {
+                val p = info.progress
+                val total = p.getInt(CloudBackupWorker.TOTAL, 0)
+                val percent = p.getInt(CloudBackupWorker.PERCENT, 0)
+                if (total == 0) "$verb 準備中…" to -1f
+                else "$verb ${p.getInt(CloudBackupWorker.DONE, 0) + 1}/$total · $percent% · " +
+                    p.getString(CloudBackupWorker.CURRENT).orEmpty() to percent / 100f
+            }
+            else -> null
+        }
+    }
+    val uploadLine = transferLine(backupInfo, "上傳")
+    val downloadLine = transferLine(restoreInfo, "下載")
     LaunchedEffect(restoreInfo?.id, restoreInfo?.state, restoreInfo?.progress) {
         val info = restoreInfo ?: return@LaunchedEffect
         when (info.state) {
@@ -634,6 +652,13 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             cloudStatus = cloudStatus,
             cloudLoading = cloudLoading,
             onCloudConnect = { loadCloud() },
+            transferLines = listOfNotNull(uploadLine?.let { Triple("上傳", it.first, it.second) },
+                downloadLine?.let { Triple("下載", it.first, it.second) }),
+            onCancelTransfer = { kind ->
+                if (kind == "上傳") CloudBackupWorker.cancel(context) else CloudRestoreWorker.cancel(context)
+                AppLog.i("Cloud", "使用者取消$kind")
+                notice = "已取消$kind（已完成的檔案保留）"
+            },
             onCloudHelp = { showCloudGuide = true },
             cloudAll = cloudMedia,
             cloudFolder = cloudFolder,

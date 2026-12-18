@@ -197,10 +197,10 @@ jobs:
           MODE="${{ steps.signing.outputs.mode }}"
           if [[ "$MODE" == "release" ]]; then
             SRC=app/build/outputs/apk/release/app-release.apk
-            NAME=MyPlayer-v1.1.33-signed.apk
+            NAME=MyPlayer-v1.1.34-signed.apk
           else
             SRC=app/build/outputs/apk/debug/app-debug.apk
-            NAME=MyPlayer-v1.1.33-debug-signed.apk
+            NAME=MyPlayer-v1.1.34-debug-signed.apk
           fi
           test -s "$SRC"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$SRC"
@@ -219,9 +219,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          TAG="v1.1.33"
+          TAG="v1.1.34"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v1.1.33 · correct skip checks for download and backup
+          # My Player v1.1.34 · background transfer bar and cancel
+
+          Uploads and downloads keep running in the background while you browse,
+          play videos, or leave the app. A slim progress bar now shows on every
+          gallery tab (file n/total, percent, name) with a cancel button. The
+          notification opens My Player when tapped and has a 取消 button;
+          cancelling stops mid-file. Failure to start background mode is
+          written to the debug log.
+
+          ## v1.1.33 · correct skip checks for download and backup
 
           Fixed downloading a cloud folder skipping files as "already on the
           device" when a same-named copy existed in a different folder. A file
@@ -453,9 +462,9 @@ jobs:
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.apk --clobber
-            gh release edit "$TAG" --title "My Player v1.1.33 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+            gh release edit "$TAG" --title "My Player v1.1.34 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
           else
-            gh release create "$TAG" dist/*.apk --title "My Player v1.1.33 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+            gh release create "$TAG" dist/*.apk --title "My Player v1.1.34 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
           fi
           gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name' | while IFS= read -r old_tag; do
             if [[ -n "$old_tag" && "$old_tag" != "$TAG" ]]; then

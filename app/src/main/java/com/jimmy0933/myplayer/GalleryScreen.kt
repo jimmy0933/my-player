@@ -94,6 +94,9 @@ fun GalleryScreen(
     cloudLoading: Boolean = false,
     onCloudConnect: () -> Unit = {},
     onCloudHelp: () -> Unit = {},
+    /** Running background transfers: kind ("上傳"/"下載"), text, fraction (-1 unknown). */
+    transferLines: List<Triple<String, String, Float>> = emptyList(),
+    onCancelTransfer: (String) -> Unit = {},
     cloudAll: List<LocalMedia> = emptyList(),
     cloudFolder: String = "",
     onCloudFolder: (String) -> Unit = {},
@@ -344,6 +347,33 @@ fun GalleryScreen(
                         leadingIcon = { Icon(Icons.Default.Settings, null) },
                         onClick = { menuOpen = false; onOpenSettings() }
                     )
+                }
+            }
+        }
+
+        // Uploads/downloads run in the background; this bar shows on every tab
+        // while you keep browsing or watching.
+        transferLines.forEach { (kind, text, fraction) ->
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)
+                    .clip(RoundedCornerShape(10.dp)).background(UiColors.Panel)
+                    .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(if (kind == "上傳") Icons.Default.CloudUpload else Icons.Default.CloudDownload,
+                    null, tint = UiColors.Mint, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(text, color = Color.White, fontSize = 12.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(3.dp))
+                    if (fraction >= 0f) LinearProgressIndicator(progress = { fraction },
+                        modifier = Modifier.fillMaxWidth(), color = UiColors.Mint)
+                    else LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = UiColors.Mint)
+                }
+                IconButton(onClick = { onCancelTransfer(kind) }, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Default.Close, "取消$kind", tint = UiColors.Subtle,
+                        modifier = Modifier.size(18.dp))
                 }
             }
         }
