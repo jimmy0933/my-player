@@ -197,10 +197,10 @@ jobs:
           MODE="${{ steps.signing.outputs.mode }}"
           if [[ "$MODE" == "release" ]]; then
             SRC=app/build/outputs/apk/release/app-release.apk
-            NAME=MyPlayer-v1.1.37-signed.apk
+            NAME=MyPlayer-v1.1.38-signed.apk
           else
             SRC=app/build/outputs/apk/debug/app-debug.apk
-            NAME=MyPlayer-v1.1.37-debug-signed.apk
+            NAME=MyPlayer-v1.1.38-debug-signed.apk
           fi
           test -s "$SRC"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$SRC"
@@ -219,9 +219,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          TAG="v1.1.37"
+          TAG="v1.1.38"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v1.1.37 · setup guide: publish to production
+          # My Player v1.1.38 · homepage and privacy policy
+
+          Adds a public homepage and privacy policy (GitHub Pages:
+          jimmy0933.github.io/my-player). The Google Cloud brand page needs
+          them before the OAuth app can be published to production. Step 8 of
+          the in-app setup guide now lists what to fill in on the brand page.
+
+          ## v1.1.37 · setup guide: publish to production
 
           The Google Cloud setup guide (Settings → 設定教學) has a new step 8
           that explains how to publish the OAuth app to production. Then any
@@ -489,9 +496,9 @@ jobs:
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.apk --clobber
-            gh release edit "$TAG" --title "My Player v1.1.37 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+            gh release edit "$TAG" --title "My Player v1.1.38 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
           else
-            gh release create "$TAG" dist/*.apk --title "My Player v1.1.37 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+            gh release create "$TAG" dist/*.apk --title "My Player v1.1.38 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
           fi
           gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name' | while IFS= read -r old_tag; do
             if [[ -n "$old_tag" && "$old_tag" != "$TAG" ]]; then

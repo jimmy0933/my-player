@@ -113,7 +113,12 @@ fun CloudSetupGuideDialog(onDismiss: () -> Unit) {
                             "要用多個帳號備份，到「設定 → 雲端帳號管理」按「新增 Google 帳號」。")
 
                     Step(8, "發布成正式版（建議）",
-                        "確認登入與備份都正常後：Google Auth Platform →「目標對象」→ 發布狀態「測試中」下方按「發布應用程式」→ 確認。\n" +
+                        "確認登入與備份都正常後，先到 Google Auth Platform →「品牌」填：\n" +
+                            "• 應用程式首頁：https://jimmy0933.github.io/my-player/\n" +
+                            "• 隱私權政策連結：https://jimmy0933.github.io/my-player/privacy.html\n" +
+                            "• 授權網域：jimmy0933.github.io（按「新增網域」）\n" +
+                            "• 不要上傳標誌（上傳就要送審）→ 儲存。\n" +
+                            "再到「目標對象」→ 發布狀態「測試中」下方按「發布應用程式」→ 確認。\n" +
                             "• 好處：任何 Google 帳號都能直接新增，不用再一個個加測試使用者；授權也不會每 7 天過期。\n" +
                             "• 本 App 只用 drive.file（只能存取 App 自己上傳的檔案），屬於 Google 的非敏感權限，一般不需要送審。\n" +
                             "• 登入時仍可能看到「Google 尚未驗證這個應用程式」，按「繼續」即可。\n" +
