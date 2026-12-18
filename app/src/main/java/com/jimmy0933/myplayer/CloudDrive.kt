@@ -224,8 +224,34 @@ object CloudDrive {
     }
 
     /** Same name and size, or the same MediaStore item, is treated as already backed up. */
-    fun alreadyBackedUp(local: LocalMedia, cloud: List<LocalMedia>): Boolean =
-        cloud.any { it.cloudSourceKey == local.key || (it.name == local.name && it.size == local.size) }
+    fun alreadyBackedUp(local: LocalMedia, cloud: List<LocalMedia>): Boolean {
+        val folder = FolderNavigation.normalize(local.relativePath)
+        // Same file name and size counts only within the same folder: copies of a
+        // file in other folders are separate backups.
+        return cloud.any {
+            it.cloudSourceKey == local.key || (it.name == local.name && it.size == local.size &&
+                FolderNavigation.normalize(it.relativePath) == folder)
+        }
+    }
+
+    /**
+     * Where a backup is restored: its original folder exactly when "All files
+     * access" is on, else the nearest folder Android's media library allows.
+     */
+    fun restoreFolder(media: LocalMedia): String {
+        val original = FolderNavigation.normalize(media.relativePath)
+        return if (original.isNotEmpty() && MediaOperations.hasAllFilesAccess()) original
+            else MediaOperations.cleanFolder(media.relativePath, media.isVideo).trimEnd('/')
+    }
+
+    /** True if the restore folder already holds this file (same name and size). */
+    fun existsLocally(media: LocalMedia, local: List<LocalMedia>): Boolean {
+        val folder = restoreFolder(media)
+        return media.size > 0 && local.any {
+            it.name == media.name && it.size == media.size &&
+                FolderNavigation.normalize(it.relativePath) == folder
+        }
+    }
 
     /** Trashes the Drive folder mirroring [relativePath], if it exists (never creates). */
     fun trashFolder(token: String, relativePath: String) {
@@ -324,7 +350,11 @@ object CloudDrive {
         onProgress: (Long, Long) -> Unit
     ): Uri {
         val resolver = context.contentResolver
-        val folder = MediaOperations.cleanFolder(media.relativePath, media.isVideo)
+        val restoreTo = restoreFolder(media)
+        if (!MediaOperations.isNativeFolder(restoreTo, media.isVideo)) {
+            return downloadToFile(context, media, token, restoreTo, onProgress)
+        }
+        val folder = "$restoreTo/"
         val collection = if (media.isVideo) android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
             else android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         val values = android.content.ContentValues().apply {
@@ -366,6 +396,44 @@ object CloudDrive {
             runCatching { resolver.delete(target, null, null) }
             throw e
         }
+    }
+
+    /** Outside media folders (needs all-files access): write the file, then index it. */
+    private fun downloadToFile(
+        context: Context, media: LocalMedia, token: String, folder: String,
+        onProgress: (Long, Long) -> Unit
+    ): Uri {
+        val dir = java.io.File(MediaOperations.storageRoot(), folder)
+        if (!dir.isDirectory && !dir.mkdirs()) throw IOException("無法建立資料夾 $folder")
+        val file = MediaOperations.freeName(dir, media.name)
+        try {
+            val connection = open(media.uri.toString(), "GET", token)
+            try {
+                if (connection.responseCode !in 200..299) connection.readBody()
+                val total = media.size.takeIf { it > 0 } ?: connection.contentLengthLong
+                connection.inputStream.use { input ->
+                    file.outputStream().use { output ->
+                        val buffer = ByteArray(256 * 1024)
+                        var received = 0L
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            received += read
+                            onProgress(received, total)
+                        }
+                        if (total > 0 && received < total) throw IOException("下載中斷")
+                    }
+                }
+            } finally {
+                connection.disconnect()
+            }
+        } catch (e: Exception) {
+            file.delete()
+            throw e
+        }
+        android.media.MediaScannerConnection.scanFile(context, arrayOf(file.path), null, null)
+        return Uri.fromFile(file)
     }
 
     /** ExoPlayer that sends a fresh Google token with every Drive request. */

@@ -111,7 +111,9 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
         for ((index, pair) in items.withIndex()) {
             if (isStopped) break
             val (raw, item) = pair
-            val exists = local.any { it.name == item.name && it.size == item.size && item.size > 0 }
+            val exists = CloudDrive.existsLocally(item, local)
+            if (exists) AppLog.i(javaClass.simpleName,
+                "略過（${CloudDrive.restoreFolder(item)} 已有同名同大小）：${item.name}")
             if (exists) skipped++ else {
                 try {
                     val token = CloudDrive.token(context)

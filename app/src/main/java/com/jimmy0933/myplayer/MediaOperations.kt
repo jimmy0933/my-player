@@ -143,7 +143,7 @@ object MediaOperations {
             else java.io.File(java.io.File(storageRoot(), item.relativePath), item.name)
     }
 
-    private fun freeName(dir: java.io.File, name: String): java.io.File {
+    fun freeName(dir: java.io.File, name: String): java.io.File {
         var candidate = java.io.File(dir, name)
         val base = name.substringBeforeLast('.', name)
         val ext = name.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }

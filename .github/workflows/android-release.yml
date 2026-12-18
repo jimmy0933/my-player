@@ -197,10 +197,10 @@ jobs:
           MODE="${{ steps.signing.outputs.mode }}"
           if [[ "$MODE" == "release" ]]; then
             SRC=app/build/outputs/apk/release/app-release.apk
-            NAME=MyPlayer-v1.1.32-signed.apk
+            NAME=MyPlayer-v1.1.33-signed.apk
           else
             SRC=app/build/outputs/apk/debug/app-debug.apk
-            NAME=MyPlayer-v1.1.32-debug-signed.apk
+            NAME=MyPlayer-v1.1.33-debug-signed.apk
           fi
           test -s "$SRC"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$SRC"
@@ -219,9 +219,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          TAG="v1.1.32"
+          TAG="v1.1.33"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v1.1.32 · folder delete, folder sizes, cloud thumbnails
+          # My Player v1.1.33 · correct skip checks for download and backup
+
+          Fixed downloading a cloud folder skipping files as "already on the
+          device" when a same-named copy existed in a different folder. A file
+          is now skipped only if its restore folder already has a file with
+          the same name and size. Backup uses the same per-folder rule, so a
+          copy in another folder is backed up separately.
+
+          With All files access on, downloads go back to the exact original
+          folder (e.g. Movies/Download or Download), not a substitute media
+          folder. Skipped files are listed in the debug log.
+
+          ## v1.1.32 · folder delete, folder sizes, cloud thumbnails
 
           Folder rows have a ⋮ menu: back up / download the whole folder, or
           delete the whole folder (subfolders included). Locally this deletes
@@ -441,9 +453,9 @@ jobs:
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.apk --clobber
-            gh release edit "$TAG" --title "My Player v1.1.32 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+            gh release edit "$TAG" --title "My Player v1.1.33 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
           else
-            gh release create "$TAG" dist/*.apk --title "My Player v1.1.32 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+            gh release create "$TAG" dist/*.apk --title "My Player v1.1.33 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
           fi
           gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name' | while IFS= read -r old_tag; do
             if [[ -n "$old_tag" && "$old_tag" != "$TAG" ]]; then
