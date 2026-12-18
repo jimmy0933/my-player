@@ -77,7 +77,8 @@ fun ViewerScreen(
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val player = remember(media.key) {
-        if (media.isVideo) ExoPlayer.Builder(context).build() else null
+        // Drive backups stream with a Google token; local files play as before.
+        if (media.isVideo) CloudDrive.newPlayer(context, media) else null
     }
     DisposableEffect(player, media.key) {
         player?.apply {
@@ -209,7 +210,12 @@ fun ViewerScreen(
             )
         } else {
             AsyncImage(
-                model = ImageRequest.Builder(context).data(media.uri).crossfade(false).build(),
+                model = ImageRequest.Builder(context).data(media.uri).crossfade(false)
+                    .apply {
+                        if (CloudDrive.isCloud(media)) CloudDrive.cachedToken()?.let {
+                            addHeader("Authorization", "Bearer $it")
+                        }
+                    }.build(),
                 contentDescription = media.name,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize().graphicsLayer {

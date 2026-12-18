@@ -17,7 +17,11 @@ data class LocalMedia(
     val dateAdded: Long,
     val durationMs: Long,
     val relativePath: String,
-    val isVideo: Boolean
+    val isVideo: Boolean,
+    /** Google Drive thumbnail for backed-up items; null for local media. */
+    val thumbnailUrl: String? = null,
+    /** MediaStore key of the original that a Drive backup came from. */
+    val cloudSourceKey: String? = null
 ) {
     val folder: String get() = relativePath.trimEnd('/').substringAfterLast('/').ifBlank { "其他" }
     val key: String get() = uri.toString()

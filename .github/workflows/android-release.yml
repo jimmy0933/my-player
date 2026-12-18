@@ -197,15 +197,18 @@ jobs:
           MODE="${{ steps.signing.outputs.mode }}"
           if [[ "$MODE" == "release" ]]; then
             SRC=app/build/outputs/apk/release/app-release.apk
-            NAME=MyPlayer-v1.1.23-signed.apk
+            NAME=MyPlayer-v1.1.24-signed.apk
           else
             SRC=app/build/outputs/apk/debug/app-debug.apk
-            NAME=MyPlayer-v1.1.23-debug-signed.apk
+            NAME=MyPlayer-v1.1.24-debug-signed.apk
           fi
           test -s "$SRC"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$SRC"
           cp "$SRC" "dist/$NAME"
           sha256sum "dist/$NAME"
+          # SHA-1 of the signing certificate, needed for the Google OAuth Android client.
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$SRC" | tee "$RUNNER_TEMP/certs.txt"
+          { echo "### Signing certificate (for Google Cloud OAuth client)"; echo '```'; grep -E 'SHA-1|SHA-256' "$RUNNER_TEMP/certs.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           echo "apk=dist/$NAME" >> "$GITHUB_OUTPUT"
 
       - name: Publish newest release, remove all previous releases
@@ -216,9 +219,25 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          TAG="v1.1.23"
+          TAG="v1.1.24"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v1.1.23 · play/pause button and position settings
+          # My Player v1.1.24 · Google Drive backup and cloud playback
+
+          Back up local videos and photos to Google Drive: long-press to select,
+          then choose "備份到 Google 雲端" in the top-right menu, or back up the
+          whole current list. Uploads run in the background with a progress
+          notification, resume in 8 MB chunks, and skip files already backed up.
+          Backups go to the Drive folder "MyPlayer 備份" using the drive.file
+          scope, so the app can only see files it uploaded itself.
+
+          New "雲端" tab: browse backups with Drive thumbnails and play videos
+          or view photos directly from Google Drive without downloading first.
+          Seeking, swiping between items and resume positions work as for local
+          files. Cloud items can be moved to Drive's trash from the selection menu.
+
+          ## Previous version
+          Added an optional play/pause button before the progress bar
+          (Player settings).
 
           Added an optional play/pause button before the progress bar
           (Player settings).
@@ -327,9 +346,9 @@ jobs:
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.apk --clobber
-            gh release edit "$TAG" --title "My Player v1.1.23 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+            gh release edit "$TAG" --title "My Player v1.1.24 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
           else
-            gh release create "$TAG" dist/*.apk --title "My Player v1.1.23 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+            gh release create "$TAG" dist/*.apk --title "My Player v1.1.24 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
           fi
           gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name' | while IFS= read -r old_tag; do
             if [[ -n "$old_tag" && "$old_tag" != "$TAG" ]]; then

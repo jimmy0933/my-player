@@ -32,8 +32,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private var externalVideoRequest by mutableStateOf<ExternalVideoRequest?>(null)
@@ -142,6 +146,13 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         mutableIntStateOf(PlayerMath.progressHideDelaySeconds(prefs.getInt("progress_hide_delay_seconds", 5)))
     }
 
+    // Optional Google Drive backup (drive.file scope: only files this app uploaded).
+    var cloudMedia by remember { mutableStateOf(emptyList<LocalMedia>()) }
+    var cloudLoading by remember { mutableStateOf(false) }
+    var cloudStatus by remember { mutableStateOf("") }
+    var cloudTrashItems by remember { mutableStateOf(emptyList<LocalMedia>()) }
+    var pendingCloudAction by remember { mutableStateOf<(suspend (String) -> Unit)?>(null) }
+
     LaunchedEffect(externalRequest?.requestId) {
         // Receive a new external video without navigating through the gallery.
         if (externalRequest != null) {
@@ -193,8 +204,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
         onDispose { activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     }
-    val visible = remember(gallery, typeFilter, browserMode, folder, search, sort, favorites) {
-        gallery.filter { item ->
+    val visible = remember(gallery, cloudMedia, typeFilter, browserMode, folder, search, sort, favorites) {
+        (if (browserMode == "雲端") cloudMedia else gallery).filter { item ->
             val isType = when (typeFilter) {
                 "影片" -> item.isVideo
                 "照片" -> !item.isVideo
@@ -214,6 +225,108 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 "最舊" -> entries.sortedBy { it.dateAdded }
                 else -> entries.sortedByDescending { it.dateAdded }
             }
+        }
+    }
+
+    val cloudAuthLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val action = pendingCloudAction
+        pendingCloudAction = null
+        if (result.resultCode == Activity.RESULT_OK) {
+            val token = runCatching { CloudDrive.completeAuthorization(activity, result.data) }
+            token.onSuccess { value -> if (action != null) scope.launch { action(value) } }
+                .onFailure { notice = "Google 登入失敗：${it.message ?: "請再試一次"}" }
+        } else {
+            cloudLoading = false
+            cloudStatus = "尚未連結 Google 帳號"
+            notice = "已取消 Google 登入"
+        }
+    }
+    /** Runs [action] with a Drive token, showing Google's account/consent sheet when needed. */
+    fun withCloud(action: suspend (String) -> Unit) {
+        scope.launch {
+            try {
+                action(CloudDrive.token(context))
+            } catch (e: CloudAuthRequired) {
+                val pending = e.result.pendingIntent
+                if (pending == null) {
+                    cloudLoading = false
+                    notice = "無法開啟 Google 登入畫面"
+                } else {
+                    pendingCloudAction = action
+                    cloudAuthLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
+                }
+            } catch (e: Exception) {
+                cloudLoading = false
+                // ApiException 10 = the app's Android OAuth client is missing or its SHA-1 differs.
+                val text = e.message ?: e.javaClass.simpleName
+                cloudStatus = "Google 雲端連線失敗"
+                notice = if (text.startsWith("10:")) "Google 登入設定錯誤（10）：請在 Google Cloud 建立 Android OAuth 用戶端"
+                    else "Google 雲端連線失敗：$text"
+            }
+        }
+    }
+    fun loadCloud() {
+        cloudLoading = true
+        cloudStatus = "正在讀取 Google 雲端…"
+        withCloud { token ->
+            cloudLoading = true
+            try {
+                cloudMedia = withContext(Dispatchers.IO) { CloudDrive.list(token) }
+                cloudStatus = "Google 雲端 · ${cloudMedia.size} 個備份"
+            } catch (e: Exception) {
+                cloudStatus = "Google 雲端讀取失敗"
+                notice = "Google 雲端讀取失敗：${e.message ?: e.javaClass.simpleName}"
+            }
+            cloudLoading = false
+        }
+    }
+    LaunchedEffect(browserMode) {
+        if (browserMode == "雲端" && cloudMedia.isEmpty() && !cloudLoading) loadCloud()
+    }
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()) { }
+    fun startBackup(items: List<LocalMedia>) {
+        val local = items.filter { !CloudDrive.isCloud(it) }.distinctBy { it.key }
+        if (local.isEmpty()) return
+        withCloud {
+            if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(
+                    Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            CloudBackupWorker.enqueue(context, local)
+            selected = emptySet()
+            notice = "已加入雲端備份：${local.size} 個（背景上傳，已備份的會略過）"
+        }
+    }
+    // Background upload progress: shown in the cloud tab, final result as a notice once.
+    val backupInfos by remember(context) {
+        WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(CloudBackupWorker.WORK_NAME)
+    }.collectAsState(initial = emptyList())
+    val backupInfo = backupInfos.lastOrNull()
+    LaunchedEffect(backupInfo?.id, backupInfo?.state, backupInfo?.progress) {
+        val info = backupInfo ?: return@LaunchedEffect
+        when (info.state) {
+            WorkInfo.State.RUNNING -> {
+                val p = info.progress
+                val total = p.getInt(CloudBackupWorker.TOTAL, 0)
+                if (total > 0) cloudStatus = "備份中 ${p.getInt(CloudBackupWorker.DONE, 0) + 1}/$total · " +
+                    "${p.getInt(CloudBackupWorker.PERCENT, 0)}% · ${p.getString(CloudBackupWorker.CURRENT).orEmpty()}"
+            }
+            WorkInfo.State.SUCCEEDED, WorkInfo.State.FAILED -> {
+                if (prefs.getString("cloud_backup_reported", null) != info.id.toString()) {
+                    prefs.edit().putString("cloud_backup_reported", info.id.toString()).apply()
+                    val out = info.outputData
+                    val error = out.getString(CloudBackupWorker.ERROR).orEmpty()
+                    notice = "雲端備份完成：上傳 ${out.getInt(CloudBackupWorker.DONE, 0)} 個，" +
+                        "已存在略過 ${out.getInt(CloudBackupWorker.SKIPPED, 0)} 個" +
+                        (out.getInt(CloudBackupWorker.FAILED, 0).takeIf { it > 0 }?.let { "，失敗 $it 個" } ?: "") +
+                        (if (error.isNotBlank()) "\n$error" else "")
+                    if (CloudDrive.cachedToken() != null) loadCloud()
+                }
+            }
+            else -> Unit
         }
     }
 
@@ -372,7 +485,10 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                             } else false
                         }
                     },
-                    onRepairMp4 = { showRepairPrompt = displayed },
+                    onRepairMp4 = {
+                        if (CloudDrive.isCloud(displayed)) notice = "雲端備份無法修復，請對本機原檔操作"
+                        else showRepairPrompt = displayed
+                    },
                     resumePositionMs = prefs.getLong("resume_position_${displayed.key}", 0L),
                     onVideoStarted = {
                         // Update on real playback (also when switching videos by swiping).
@@ -418,6 +534,9 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             },
             onRequestPermission = { permissionsLauncher.launch(requiredPermissions()) },
             onRefresh = { refresh() },
+            cloudStatus = cloudStatus,
+            cloudLoading = cloudLoading,
+            onCloudConnect = { loadCloud() },
             onMode = {
                 browserMode = it
                 folder = ""
@@ -457,6 +576,16 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             },
             onClearSelection = { selected = emptySet() },
             onFileAction = { kind ->
+                if (browserMode == "雲端") {
+                    // Cloud items: only delete (to Drive's trash) applies.
+                    if (kind == "刪除") cloudTrashItems = cloudMedia.filter { it.key in selected }
+                    else notice = "雲端備份不支援${kind}"
+                    return@GalleryScreen
+                }
+                when (kind) {
+                    "備份" -> { startBackup(gallery.filter { it.key in selected }); return@GalleryScreen }
+                    "備份列表" -> { startBackup(visible); return@GalleryScreen }
+                }
                 operation = kind
                 operationItems = gallery.filter { it.key in selected }
                 if (kind == "刪除") requestDelete(operationItems)
@@ -492,6 +621,39 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                         refresh()
                     }
                 }
+            }
+        )
+    }
+
+    if (cloudTrashItems.isNotEmpty()) {
+        val items = cloudTrashItems
+        AlertDialog(
+            onDismissRequest = { cloudTrashItems = emptyList() },
+            title = { Text("從 Google 雲端刪除 ${items.size} 個備份？") },
+            text = { Text("檔案會移到 Google 雲端硬碟的垃圾桶，30 天內可在雲端硬碟還原。本機原檔不受影響。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    cloudTrashItems = emptyList()
+                    withCloud { token ->
+                        var removed = 0
+                        val errors = mutableListOf<String>()
+                        withContext(Dispatchers.IO) {
+                            items.forEach { item ->
+                                runCatching { CloudDrive.trash(token, item) }
+                                    .onSuccess { removed++ }
+                                    .onFailure { errors += "${item.name}：${it.message}" }
+                            }
+                        }
+                        selected = emptySet()
+                        notice = "已從雲端刪除 $removed 個" +
+                            if (errors.isNotEmpty()) "，失敗 ${errors.size} 個" else ""
+                        if (errors.isNotEmpty()) operationErrors = errors
+                        loadCloud()
+                    }
+                }) { Text("刪除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { cloudTrashItems = emptyList() }) { Text("取消") }
             }
         )
     }
@@ -659,7 +821,7 @@ private fun PlaybackSettingsDialog(
                      else "媒體管理權限：未啟用（刪除時由 Android 再次確認）",
                     style = MaterialTheme.typography.bodySmall)
                 TextButton(onClick = onRequestManage) { Text("前往 Android 媒體管理設定") }
-                Text("所有影片、照片及修復副本只儲存在本機。",
+                Text("影片與照片預設只存在本機；只有你選擇「備份到 Google 雲端」的檔案會上傳到雲端硬碟的「${CloudDrive.FOLDER_NAME}」資料夾，可在「雲端」分頁直接播放。",
                     color = UiColors.Subtle, style = MaterialTheme.typography.bodySmall)
             }
         },

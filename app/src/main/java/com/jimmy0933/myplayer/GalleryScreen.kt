@@ -89,8 +89,12 @@ fun GalleryScreen(
     onFavoriteSelection: () -> Unit,
     onClearSelection: () -> Unit,
     onFileAction: (String) -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    cloudStatus: String = "",
+    cloudLoading: Boolean = false,
+    onCloudConnect: () -> Unit = {}
 ) {
+    val cloudMode = browserMode == "雲端"
     var menuOpen by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(search.isNotBlank()) }
     val context = LocalContext.current
@@ -114,6 +118,7 @@ fun GalleryScreen(
     val activeTab = when (browserMode) {
         "資料夾" -> "資料夾"
         "收藏" -> "收藏"
+        "雲端" -> "雲端"
         else -> typeFilter
     }
     val isLandscape = LocalConfiguration.current.orientation ==
@@ -240,7 +245,12 @@ fun GalleryScreen(
                     expanded = menuOpen,
                     onDismissRequest = { menuOpen = false }
                 ) {
-                    if (selectionMode) {
+                    if (selectionMode && !cloudMode) {
+                        DropdownMenuItem(
+                            text = { Text("備份到 Google 雲端（${selected.size}）") },
+                            leadingIcon = { Icon(Icons.Default.CloudUpload, null) },
+                            onClick = { menuOpen = false; onFileAction("備份") }
+                        )
                         DropdownMenuItem(
                             text = { Text("複製選取（${selected.size}）") },
                             leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
@@ -251,6 +261,15 @@ fun GalleryScreen(
                             leadingIcon = { Icon(Icons.Default.DriveFileMove, null) },
                             onClick = { menuOpen = false; onFileAction("移動") }
                         )
+                    }
+                    if (selectionMode) {
+                        if (cloudMode) {
+                            DropdownMenuItem(
+                                text = { Text("從 Google 雲端刪除（${selected.size}）") },
+                                leadingIcon = { Icon(Icons.Default.DeleteOutline, null) },
+                                onClick = { menuOpen = false; onFileAction("刪除") }
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text(if (allFavorited) "取消選取的收藏" else "收藏選取項目") },
                             leadingIcon = { Icon(Icons.Default.FavoriteBorder, null) },
@@ -271,6 +290,13 @@ fun GalleryScreen(
                         DropdownMenuItem(
                             text = { Text("排序：$choice${if (sort == choice) " ✓" else ""}") },
                             onClick = { menuOpen = false; onSort(choice) }
+                        )
+                    }
+                    if (!selectionMode && !cloudMode && visibleMedia.isNotEmpty()) {
+                        DropdownMenuItem(
+                            text = { Text("備份目前列表到 Google 雲端（${visibleMedia.size}）") },
+                            leadingIcon = { Icon(Icons.Default.CloudUpload, null) },
+                            onClick = { menuOpen = false; onFileAction("備份列表") }
                         )
                     }
                     DropdownMenuItem(
@@ -309,12 +335,12 @@ fun GalleryScreen(
             horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            for (choice in listOf("全部", "影片", "照片", "資料夾", "收藏")) {
+            for (choice in listOf("全部", "影片", "照片", "資料夾", "收藏", "雲端")) {
                 FilterChip(
                     selected = activeTab == choice,
                     onClick = {
                         when (choice) {
-                            "資料夾", "收藏" -> {
+                            "資料夾", "收藏", "雲端" -> {
                                 onType("全部")
                                 onMode(choice)
                                 onFolder("")
@@ -381,19 +407,47 @@ fun GalleryScreen(
             }
         }
 
+        if (cloudMode) {
+            // Google Drive backups: status line plus a connect / reload action.
+            Row(
+                Modifier.fillMaxWidth().height(39.dp).padding(start = 20.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.Cloud, null, tint = UiColors.Mint, modifier = Modifier.size(19.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    cloudStatus.ifBlank { "Google 雲端 · ${CloudDrive.FOLDER_NAME}" },
+                    color = Color.White, fontSize = 13.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = onCloudConnect, enabled = !cloudLoading) {
+                    Text(if (CloudDrive.cachedToken() == null) "連結 Google" else "重新整理",
+                        color = UiColors.Mint)
+                }
+            }
+        }
+
         // Native pull-to-refresh works on both grid and list layouts, and only
         // begins when the current list has been scrolled to its top.
         PullToRefreshBox(
-            isRefreshing = loading && allMedia.isNotEmpty(),
-            onRefresh = { if (!loading) onRefresh() },
+            isRefreshing = if (cloudMode) cloudLoading else loading && allMedia.isNotEmpty(),
+            onRefresh = { if (cloudMode) onCloudConnect() else if (!loading) onRefresh() },
             modifier = Modifier.weight(1f).fillMaxWidth()
         ) {
             Box(Modifier.fillMaxSize()) {
             when {
+                cloudMode && visibleMedia.isEmpty() -> EmptyGallery(
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                    when {
+                        cloudLoading -> "正在讀取 Google 雲端…"
+                        CloudDrive.cachedToken() == null -> "按右上「連結 Google」登入後，即可播放雲端備份"
+                        else -> "雲端還沒有備份。長按選取本機影片或照片，\n從右上選單選「備份到 Google 雲端」。"
+                    }
+                )
                 loading && allMedia.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = UiColors.Mint)
                 }
-                !hasPermission && galleryIsEmpty(allMedia) ->
+                !cloudMode && !hasPermission && galleryIsEmpty(allMedia) ->
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(Icons.Default.PermMedia, null, tint = UiColors.Lavender,
@@ -621,7 +675,13 @@ private fun MediaTile(
                 .background(UiColors.PanelLight)
         ) {
             AsyncImage(
-                model = ImageRequest.Builder(context).data(entry.uri).crossfade(false).build(),
+                model = if (CloudDrive.isCloud(entry)) {
+                    // Drive thumbnail only; never download a whole cloud video for a frame.
+                    ImageRequest.Builder(context).data(entry.thumbnailUrl).crossfade(false)
+                        .apply {
+                            CloudDrive.cachedToken()?.let { addHeader("Authorization", "Bearer $it") }
+                        }.build()
+                } else ImageRequest.Builder(context).data(entry.uri).crossfade(false).build(),
                 imageLoader = imageLoader,
                 contentDescription = entry.name, modifier = Modifier.fillMaxSize(),
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop

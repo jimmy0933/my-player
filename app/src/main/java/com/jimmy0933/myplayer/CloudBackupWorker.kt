@@ -1,0 +1,141 @@
+package com.jimmy0933.myplayer
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.content.pm.ServiceInfo
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+
+/**
+ * Uploads the queued local media to Google Drive in the background, with a
+ * progress notification, so a long backup keeps going when the app is closed.
+ * The queue is stored in preferences and survives restarts.
+ */
+class CloudBackupWorker(context: Context, params: WorkerParameters) :
+    CoroutineWorker(context, params) {
+
+    companion object {
+        const val WORK_NAME = "cloud_backup"
+        private const val QUEUE = "cloud_backup_queue"
+        private const val CHANNEL = "cloud_backup"
+        private const val NOTIFICATION_ID = 4107
+        const val DONE = "done"
+        const val TOTAL = "total"
+        const val CURRENT = "current"
+        const val PERCENT = "percent"
+        const val FAILED = "failed"
+        const val SKIPPED = "skipped"
+        const val ERROR = "error"
+
+        private fun prefs(context: Context) =
+            context.getSharedPreferences("my_player_preferences", Context.MODE_PRIVATE)
+
+        /** Adds items to the queue and starts (or continues) the upload. */
+        fun enqueue(context: Context, items: List<LocalMedia>) {
+            val prefs = prefs(context)
+            val queue = prefs.getStringSet(QUEUE, emptySet()).orEmpty() + items.map { it.key }
+            prefs.edit().putStringSet(QUEUE, queue).apply()
+            val request = OneTimeWorkRequestBuilder<CloudBackupWorker>()
+                .setConstraints(Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .build()
+            WorkManager.getInstance(context)
+                .enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.KEEP, request)
+        }
+
+        fun pending(context: Context): Int = prefs(context).getStringSet(QUEUE, emptySet())!!.size
+
+        fun cancel(context: Context) {
+            prefs(context).edit().remove(QUEUE).apply()
+            WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
+        }
+    }
+
+    private fun notification(text: String, percent: Int): ForegroundInfo {
+        val manager = applicationContext.getSystemService(NotificationManager::class.java)
+        if (manager.getNotificationChannel(CHANNEL) == null) {
+            manager.createNotificationChannel(NotificationChannel(
+                CHANNEL, "Google 雲端備份", NotificationManager.IMPORTANCE_LOW))
+        }
+        val built = NotificationCompat.Builder(applicationContext, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_upload)
+            .setContentTitle("備份到 Google 雲端")
+            .setContentText(text)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .setProgress(100, percent.coerceIn(0, 100), percent < 0)
+            .build()
+        return if (Build.VERSION.SDK_INT >= 29)
+            ForegroundInfo(NOTIFICATION_ID, built, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        else ForegroundInfo(NOTIFICATION_ID, built)
+    }
+
+    override suspend fun doWork(): Result {
+        val context = applicationContext
+        val prefs = prefs(context)
+        runCatching { setForeground(notification("準備中…", -1)) }
+        val token = try {
+            CloudDrive.token(context)
+        } catch (e: CloudAuthRequired) {
+            return Result.failure(workDataOf(ERROR to "請先在 My Player 的「雲端」分頁登入 Google"))
+        } catch (e: Exception) {
+            return Result.retry()
+        }
+        val folder: String
+        val cloud: List<LocalMedia>
+        try {
+            folder = CloudDrive.folderId(token)
+            cloud = CloudDrive.list(token)
+        } catch (e: Exception) {
+            return if (runAttemptCount < 3) Result.retry()
+            else Result.failure(workDataOf(ERROR to (e.message ?: "無法連線 Google 雲端")))
+        }
+        val keys = prefs.getStringSet(QUEUE, emptySet()).orEmpty()
+        val items = MediaLibrary.load(context).filter { it.key in keys }
+        // Items deleted locally since they were queued are simply dropped.
+        prefs.edit().putStringSet(QUEUE, items.map { it.key }.toSet()).apply()
+        var done = 0
+        var skipped = 0
+        var failed = 0
+        var lastError = ""
+        for ((index, item) in items.withIndex()) {
+            if (isStopped) break
+            if (!CloudDrive.alreadyBackedUp(item, cloud)) {
+                try {
+                    CloudDrive.upload(context, item, folder,
+                        tokenProvider = { CloudDrive.tokenBlocking(context) }
+                    ) { sent, total ->
+                        val percent = ((sent * 100) / total.coerceAtLeast(1)).toInt()
+                        runCatching {
+                            setForegroundAsync(notification(
+                                "${index + 1}/${items.size} ${item.name}（$percent%）", percent))
+                            setProgressAsync(workDataOf(
+                                DONE to index, TOTAL to items.size,
+                                CURRENT to item.name, PERCENT to percent))
+                        }
+                    }
+                    done++
+                } catch (e: Exception) {
+                    failed++
+                    lastError = "${item.name}：${e.message ?: e.javaClass.simpleName}"
+                    continue
+                }
+            } else skipped++
+            val remaining = prefs.getStringSet(QUEUE, emptySet()).orEmpty() - item.key
+            prefs.edit().putStringSet(QUEUE, remaining).apply()
+        }
+        val output = workDataOf(DONE to done, SKIPPED to skipped, FAILED to failed,
+            TOTAL to items.size, ERROR to lastError)
+        return if (failed > 0) Result.failure(output) else Result.success(output)
+    }
+}
