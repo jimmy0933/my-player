@@ -85,6 +85,13 @@ fun ViewerScreen(
             setMediaItem(MediaItem.fromUri(media.uri))
             val positionToResume = PlayerMath.resumePosition(resumePositionMs, media.durationMs)
             if (positionToResume > 0L) seekTo(positionToResume)
+            addListener(object : Player.Listener {
+                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                    AppLog.e("Player", "播放失敗：${media.name}（${media.mime}, " +
+                        "${if (CloudDrive.isCloud(media)) "雲端" else media.uri.scheme}）" +
+                        " code=${error.errorCodeName}", error)
+                }
+            })
             prepare()
             playWhenReady = true
         }

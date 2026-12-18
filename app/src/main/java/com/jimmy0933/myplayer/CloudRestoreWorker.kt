@@ -88,6 +88,8 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
     override suspend fun doWork(): Result {
         val context = applicationContext
         val prefs = prefs(context)
+        AppLog.init(context)
+        AppLog.i(javaClass.simpleName, "開始（第 ${runAttemptCount + 1} 次）")
         runCatching { setForeground(notification("準備中…", -1)) }
         val queued = prefs.getStringSet(QUEUE, emptySet()).orEmpty()
         val items = queued.mapNotNull { raw -> decode(raw)?.let { raw to it } }
@@ -122,6 +124,7 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
                         "請先在 My Player 的「雲端」分頁登入 Google"))
                 } catch (e: Exception) {
                     failed++
+                    AppLog.e(javaClass.simpleName, "${item.name} 失敗（${item.size} bytes, ${item.relativePath}）", e)
                     lastError = "${item.name}：${e.message ?: e.javaClass.simpleName}"
                     continue
                 }
@@ -133,6 +136,7 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
             CloudBackupWorker.DONE to done, CloudBackupWorker.SKIPPED to skipped,
             CloudBackupWorker.FAILED to failed, CloudBackupWorker.TOTAL to items.size,
             CloudBackupWorker.ERROR to lastError)
+        AppLog.i(javaClass.simpleName, "結束：成功 $done，略過 $skipped，失敗 $failed / ${items.size}")
         return if (failed > 0) Result.failure(output) else Result.success(output)
     }
 }

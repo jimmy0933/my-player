@@ -45,6 +45,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppLog.init(this)
         externalVideoRequest = ExternalVideoIntents.parse(intent, ++nextExternalRequestId)
         window.statusBarColor = android.graphics.Color.rgb(11, 17, 32)
         window.navigationBarColor = android.graphics.Color.rgb(11, 17, 32)
@@ -154,6 +155,12 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     var cloudFolder by remember { mutableStateOf("") }
     var pendingCloudAction by remember { mutableStateOf<(suspend (String) -> Unit)?>(null) }
 
+    // Every user-facing result/error also goes into the copyable debug log.
+    LaunchedEffect(notice) { AppLog.i("Notice", notice) }
+    LaunchedEffect(operationErrors) {
+        if (operationErrors.isNotEmpty()) AppLog.w("Files", operationErrors.joinToString("\n"))
+    }
+
     LaunchedEffect(externalRequest?.requestId) {
         // Receive a new external video without navigating through the gallery.
         if (externalRequest != null) {
@@ -241,7 +248,10 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         if (result.resultCode == Activity.RESULT_OK) {
             val token = runCatching { CloudDrive.completeAuthorization(activity, result.data) }
             token.onSuccess { value -> if (action != null) scope.launch { action(value) } }
-                .onFailure { notice = "Google 登入失敗：${it.message ?: "請再試一次"}" }
+                .onFailure {
+                    AppLog.e("Cloud", "Google 登入結果無法解析", it)
+                    notice = "Google 登入失敗：${it.message ?: "請再試一次"}"
+                }
         } else {
             cloudLoading = false
             cloudStatus = "尚未連結 Google 帳號"
@@ -254,6 +264,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             try {
                 action(CloudDrive.token(context))
             } catch (e: CloudAuthRequired) {
+                AppLog.i("Cloud", "需要 Google 授權畫面")
                 val pending = e.result.pendingIntent
                 if (pending == null) {
                     cloudLoading = false
@@ -264,6 +275,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 }
             } catch (e: Exception) {
                 cloudLoading = false
+                AppLog.e("Cloud", "取得 Google 權杖失敗", e)
                 // ApiException 10 = the app's Android OAuth client is missing or its SHA-1 differs.
                 val text = e.message ?: e.javaClass.simpleName
                 cloudStatus = "Google 雲端連線失敗"
@@ -281,6 +293,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 cloudMedia = withContext(Dispatchers.IO) { CloudDrive.list(token) }
                 cloudStatus = "Google 雲端 · ${cloudMedia.size} 個備份"
             } catch (e: Exception) {
+                AppLog.e("Cloud", "讀取雲端清單失敗", e)
                 cloudStatus = "Google 雲端讀取失敗"
                 notice = "Google 雲端讀取失敗：${e.message ?: e.javaClass.simpleName}"
             }
@@ -787,6 +800,13 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             bottomOffset = progressBottomOffset,
             playButton = showPlayButton,
             canManage = Build.VERSION.SDK_INT >= 31 && MediaStore.canManageMedia(context),
+            onCopyLog = {
+                val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText(
+                    "My Player 除錯紀錄", AppLog.report(context)))
+                notice = "已複製除錯紀錄，可直接貼給開發者"
+            },
+            onClearLog = { AppLog.clear(); notice = "已清除除錯紀錄" },
             onDismiss = { showSettings = false },
             onSave = { size, opacity, delay, offset, playBtn ->
                 showPlayButton = playBtn
@@ -816,6 +836,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
 private fun PlaybackSettingsDialog(
     size: Float, opacity: Float, hideDelaySeconds: Int, bottomOffset: Float, playButton: Boolean,
     canManage: Boolean,
+    onCopyLog: () -> Unit,
+    onClearLog: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (Float, Float, Int, Float, Boolean) -> Unit,
     onRequestManage: () -> Unit
@@ -898,6 +920,14 @@ private fun PlaybackSettingsDialog(
                      else "媒體管理權限：未啟用（刪除時由 Android 再次確認）",
                     style = MaterialTheme.typography.bodySmall)
                 TextButton(onClick = onRequestManage) { Text("前往 Android 媒體管理設定") }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                Text("除錯紀錄", style = MaterialTheme.typography.bodyMedium)
+                Text("包含裝置資訊、錯誤訊息與最近操作（不含帳號權杖與檔案內容），複製後可貼給開發者。",
+                    color = UiColors.Subtle, style = MaterialTheme.typography.bodySmall)
+                Row {
+                    TextButton(onClick = onCopyLog) { Text("複製除錯紀錄") }
+                    TextButton(onClick = onClearLog) { Text("清除") }
+                }
                 Text("影片與照片預設只存在本機；只有你選擇「備份到 Google 雲端」的檔案會上傳到雲端硬碟的「${CloudDrive.FOLDER_NAME}」資料夾，可在「雲端」分頁直接播放。",
                     color = UiColors.Subtle, style = MaterialTheme.typography.bodySmall)
             }

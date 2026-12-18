@@ -83,12 +83,15 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
     override suspend fun doWork(): Result {
         val context = applicationContext
         val prefs = prefs(context)
+        AppLog.init(context)
+        AppLog.i(javaClass.simpleName, "開始（第 ${runAttemptCount + 1} 次）")
         runCatching { setForeground(notification("準備中…", -1)) }
         val token = try {
             CloudDrive.token(context)
         } catch (e: CloudAuthRequired) {
             return Result.failure(workDataOf(ERROR to "請先在 My Player 的「雲端」分頁登入 Google"))
         } catch (e: Exception) {
+            AppLog.e("CloudBackupWorker", "取得權杖失敗", e)
             return Result.retry()
         }
         val folder: String
@@ -97,6 +100,7 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
             folder = CloudDrive.folderId(token)
             cloud = CloudDrive.list(token)
         } catch (e: Exception) {
+            AppLog.e("CloudBackupWorker", "無法讀取雲端資料夾", e)
             return if (runAttemptCount < 3) Result.retry()
             else Result.failure(workDataOf(ERROR to (e.message ?: "無法連線 Google 雲端")))
         }
@@ -130,6 +134,7 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
                     done++
                 } catch (e: Exception) {
                     failed++
+                    AppLog.e(javaClass.simpleName, "${item.name} 失敗（${item.size} bytes, ${item.relativePath}）", e)
                     lastError = "${item.name}：${e.message ?: e.javaClass.simpleName}"
                     continue
                 }
@@ -139,6 +144,7 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
         }
         val output = workDataOf(DONE to done, SKIPPED to skipped, FAILED to failed,
             TOTAL to items.size, ERROR to lastError)
+        AppLog.i(javaClass.simpleName, "結束：成功 $done，略過 $skipped，失敗 $failed / ${items.size}")
         return if (failed > 0) Result.failure(output) else Result.success(output)
     }
 }

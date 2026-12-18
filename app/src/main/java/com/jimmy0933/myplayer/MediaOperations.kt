@@ -190,6 +190,7 @@ object MediaOperations {
                 changed += destination.path
                 ok++
             } catch (e: Exception) {
+                AppLog.e("Files", "${if (move) "移動" else "複製"}失敗：${item.name} → $folder", e)
                 failures += "${item.name}：${e.message ?: e.javaClass.simpleName}"
             }
         }
