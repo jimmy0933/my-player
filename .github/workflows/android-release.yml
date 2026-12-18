@@ -197,10 +197,10 @@ jobs:
           MODE="${{ steps.signing.outputs.mode }}"
           if [[ "$MODE" == "release" ]]; then
             SRC=app/build/outputs/apk/release/app-release.apk
-            NAME=MyPlayer-v1.1.29-signed.apk
+            NAME=MyPlayer-v1.1.30-signed.apk
           else
             SRC=app/build/outputs/apk/debug/app-debug.apk
-            NAME=MyPlayer-v1.1.29-debug-signed.apk
+            NAME=MyPlayer-v1.1.30-debug-signed.apk
           fi
           test -s "$SRC"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$SRC"
@@ -219,9 +219,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          TAG="v1.1.29"
+          TAG="v1.1.30"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v1.1.29 · copyable debug log
+          # My Player v1.1.30 · Google setup guide and sign-in diagnostics
+
+          Settings has a new "Google 雲端設定教學": a step-by-step guide for
+          creating the Google Cloud OAuth client, with direct links to each
+          console page and copy buttons for this install's package name and
+          signing SHA-1. The 雲端 tab links to the guide until signed in.
+
+          When Google's sign-in sheet closes without success, the app now reads
+          Google's status code and explains it (10 = OAuth client / SHA-1
+          mismatch, missing test user, network, or cancelled). The debug log
+          includes the status code, signing SHA-1 and Play services version,
+          and its logcat section keeps only warnings/errors and app lines.
+
+          ## v1.1.29 · copyable debug log
 
           Settings (播放器與權限設定) has a new 除錯紀錄 section: 複製除錯紀錄
           copies device info, permission state, My Player's own event log
@@ -400,9 +413,9 @@ jobs:
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.apk --clobber
-            gh release edit "$TAG" --title "My Player v1.1.29 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+            gh release edit "$TAG" --title "My Player v1.1.30 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
           else
-            gh release create "$TAG" dist/*.apk --title "My Player v1.1.29 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+            gh release create "$TAG" dist/*.apk --title "My Player v1.1.30 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
           fi
           gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name' | while IFS= read -r old_tag; do
             if [[ -n "$old_tag" && "$old_tag" != "$TAG" ]]; then

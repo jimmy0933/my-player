@@ -93,6 +93,7 @@ fun GalleryScreen(
     cloudStatus: String = "",
     cloudLoading: Boolean = false,
     onCloudConnect: () -> Unit = {},
+    onCloudHelp: () -> Unit = {},
     cloudAll: List<LocalMedia> = emptyList(),
     cloudFolder: String = "",
     onCloudFolder: (String) -> Unit = {},
@@ -439,6 +440,9 @@ fun GalleryScreen(
                     color = Color.White, fontSize = 13.sp, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
                 )
+                if (CloudDrive.cachedToken() == null) {
+                    TextButton(onClick = onCloudHelp) { Text("設定教學", color = UiColors.Subtle) }
+                }
                 TextButton(onClick = onCloudConnect, enabled = !cloudLoading) {
                     Text(if (CloudDrive.cachedToken() == null) "連結 Google" else "重新整理",
                         color = UiColors.Mint)
@@ -459,7 +463,7 @@ fun GalleryScreen(
                     Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                     when {
                         cloudLoading -> "正在讀取 Google 雲端…"
-                        CloudDrive.cachedToken() == null -> "按右上「連結 Google」登入後，即可播放雲端備份"
+                        CloudDrive.cachedToken() == null -> "按上方「連結 Google」登入後，即可播放雲端備份。\n第一次使用請先看「設定教學」，在 Google Cloud 建立登入設定。"
                         else -> "雲端還沒有備份。長按選取本機影片或照片，\n從右上選單選「備份到 Google 雲端」。"
                     }
                 )

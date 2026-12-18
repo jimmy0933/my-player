@@ -153,6 +153,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     var cloudStatus by remember { mutableStateOf("") }
     var cloudTrashItems by remember { mutableStateOf(emptyList<LocalMedia>()) }
     var cloudFolder by remember { mutableStateOf("") }
+    var showCloudGuide by remember { mutableStateOf(false) }
     var pendingCloudAction by remember { mutableStateOf<(suspend (String) -> Unit)?>(null) }
 
     // Every user-facing result/error also goes into the copyable debug log.
@@ -255,7 +256,20 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         } else {
             cloudLoading = false
             cloudStatus = "尚未連結 Google 帳號"
-            notice = "已取消 Google 登入"
+            // Google also returns "canceled" for setup errors; read its real status code.
+            val extras = result.data?.extras?.keySet()?.joinToString().orEmpty()
+            val reason = runCatching { CloudDrive.completeAuthorization(activity, result.data) }
+                .exceptionOrNull()
+            val code = (reason as? com.google.android.gms.common.api.ApiException)?.statusCode
+            AppLog.w("Cloud", "Google 授權畫面結束 resultCode=${result.resultCode} " +
+                "statusCode=$code data=${result.data != null} extras=[$extras]", reason)
+            notice = when (code) {
+                10 -> "Google 登入設定錯誤（10）：Google Cloud 找不到符合套件名稱與 SHA-1 的 Android OAuth 用戶端"
+                12500, 8 -> "Google 登入失敗（$code）：請確認 OAuth 同意畫面已設定，且帳號已加入測試使用者"
+                7 -> "Google 登入失敗（7）：網路連線問題"
+                null, 12501, 16 -> "Google 登入已取消或被拒絕（${code ?: "無代碼"}）。若沒有手動取消，請檢查 Google Cloud 的 OAuth 設定"
+                else -> "Google 登入失敗（$code）：${reason?.message.orEmpty()}"
+            }
         }
     }
     /** Runs [action] with a Drive token, showing Google's account/consent sheet when needed. */
@@ -600,6 +614,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             cloudStatus = cloudStatus,
             cloudLoading = cloudLoading,
             onCloudConnect = { loadCloud() },
+            onCloudHelp = { showCloudGuide = true },
             cloudAll = cloudMedia,
             cloudFolder = cloudFolder,
             onCloudFolder = { cloudFolder = FolderNavigation.normalize(it); selected = emptySet() },
@@ -715,6 +730,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         )
     }
 
+    if (showCloudGuide) CloudSetupGuideDialog(onDismiss = { showCloudGuide = false })
+
     if (cloudTrashItems.isNotEmpty()) {
         val items = cloudTrashItems
         AlertDialog(
@@ -807,6 +824,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 notice = "已複製除錯紀錄，可直接貼給開發者"
             },
             onClearLog = { AppLog.clear(); notice = "已清除除錯紀錄" },
+            onCloudGuide = { showSettings = false; showCloudGuide = true },
             onDismiss = { showSettings = false },
             onSave = { size, opacity, delay, offset, playBtn ->
                 showPlayButton = playBtn
@@ -838,6 +856,7 @@ private fun PlaybackSettingsDialog(
     canManage: Boolean,
     onCopyLog: () -> Unit,
     onClearLog: () -> Unit,
+    onCloudGuide: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (Float, Float, Int, Float, Boolean) -> Unit,
     onRequestManage: () -> Unit
@@ -920,6 +939,11 @@ private fun PlaybackSettingsDialog(
                      else "媒體管理權限：未啟用（刪除時由 Android 再次確認）",
                     style = MaterialTheme.typography.bodySmall)
                 TextButton(onClick = onRequestManage) { Text("前往 Android 媒體管理設定") }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                Text("Google 雲端備份", style = MaterialTheme.typography.bodyMedium)
+                Text("第一次使用前，要先在 Google Cloud 建立 App 的登入設定。",
+                    color = UiColors.Subtle, style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = onCloudGuide) { Text("Google 雲端設定教學") }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 Text("除錯紀錄", style = MaterialTheme.typography.bodyMedium)
                 Text("包含裝置資訊、錯誤訊息與最近操作（不含帳號權杖與檔案內容），複製後可貼給開發者。",

@@ -77,18 +77,34 @@ object AppLog {
             append("媒體管理權限：").append(Build.VERSION.SDK_INT >= 31 &&
                 android.provider.MediaStore.canManageMedia(context)).append('\n')
             append("Google 已連結：").append(CloudDrive.cachedToken() != null).append('\n')
+            append("套件：").append(context.packageName).append(" · 簽章 SHA-1：")
+                .append(signingSha1(context)).append('\n')
+            append("Google Play 服務：").append(runCatching {
+                context.packageManager.getPackageInfo("com.google.android.gms", 0).versionName
+            }.getOrNull() ?: "未安裝").append('\n')
             append("待備份：").append(CloudBackupWorker.pending(context)).append('\n')
         }
         val saved = runCatching { file?.readText() }.getOrNull().orEmpty().takeLast(60_000)
         val logcat = runCatching {
+            // Warnings/errors only, plus My Player's own lines: skips UI drawing noise.
             val process = Runtime.getRuntime().exec(arrayOf(
-                "logcat", "-d", "-t", "400", "--pid=${android.os.Process.myPid()}"))
+                "logcat", "-d", "-t", "300", "--pid=${android.os.Process.myPid()}",
+                "MyPlayer:I", "ExoPlayerImplInternal:V", "WM-WorkerWrapper:V", "*:W"))
             process.inputStream.bufferedReader().use { it.readText() }
         }.getOrDefault("").takeLast(40_000)
             // Defensive: never leak OAuth tokens if a library printed one.
             .replace(Regex("ya29\\.[A-Za-z0-9._-]+"), "ya29.***")
         return "$header\n===== My Player 紀錄 =====\n$saved\n===== 系統 logcat（本 App）=====\n$logcat"
     }
+
+    /** The certificate Google matches against the OAuth client's SHA-1. */
+    fun signingSha1(context: Context): String = runCatching {
+        val info = context.packageManager.getPackageInfo(context.packageName,
+            android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+        val cert = info.signingInfo!!.apkContentsSigners.first().toByteArray()
+        java.security.MessageDigest.getInstance("SHA-1").digest(cert)
+            .joinToString(":") { "%02X".format(it) }
+    }.getOrDefault("?")
 
     fun clear() {
         runCatching { file?.writeText("") }
