@@ -160,8 +160,15 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     var cloudTrashFolder by remember { mutableStateOf<String?>(null) }
     // Actions waiting for Google's sign-in sheet. Only one sheet may be open:
     // a second launch would make Google cancel the first (status 16).
-    val pendingCloudActions = remember { mutableListOf<suspend (String) -> Unit>() }
+    val pendingCloudActions = remember { mutableListOf<suspend () -> Unit>() }
     var cloudAuthOpen by remember { mutableStateOf(false) }
+    // Which account the open consent sheet is for.
+    var cloudAuthAccount by remember { mutableStateOf<String?>(null) }
+    var cloudAccountCount by remember { mutableIntStateOf(CloudDrive.accounts(context).size) }
+    var afterAccountAdded by remember { mutableStateOf<(suspend () -> Unit)?>(null) }
+    var showCloudAccounts by remember { mutableStateOf(false) }
+    var accountsVersion by remember { mutableIntStateOf(0) }
+    var accountQuotas by remember { mutableStateOf(mapOf<String, Pair<String, Float>>()) }
 
     // Every user-facing result/error also goes into the copyable debug log.
     LaunchedEffect(notice) { AppLog.i("Notice", notice) }
@@ -254,23 +261,23 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         val actions = pendingCloudActions.toList()
         pendingCloudActions.clear()
         cloudAuthOpen = false
-        if (result.resultCode == Activity.RESULT_OK) {
-            val token = runCatching { CloudDrive.completeAuthorization(activity, result.data) }
-            token.onSuccess { value ->
-                AppLog.i("Cloud", "Google 授權成功，執行 ${actions.size} 個等待中的動作")
-                actions.forEach { action -> scope.launch { action(value) } }
-            }
+        val account = cloudAuthAccount
+        cloudAuthAccount = null
+        if (result.resultCode == Activity.RESULT_OK && account != null) {
+            runCatching { CloudDrive.completeAuthorization(activity, result.data, account) }
+                .onSuccess {
+                    AppLog.i("Cloud", "Google 授權成功，執行 ${actions.size} 個等待中的動作")
+                    actions.forEach { action -> scope.launch { action() } }
+                }
                 .onFailure {
                     AppLog.e("Cloud", "Google 登入結果無法解析", it)
                     notice = "Google 登入失敗：${it.message ?: "請再試一次"}"
                 }
         } else {
             cloudLoading = false
-            cloudStatus = "尚未連結 Google 帳號"
             // Google also returns "canceled" for setup errors; read its real status code.
             val extras = result.data?.extras?.keySet()?.joinToString().orEmpty()
-            val reason = runCatching { CloudDrive.completeAuthorization(activity, result.data) }
-                .exceptionOrNull()
+            val reason = CloudDrive.authorizationError(activity, result.data)
             val code = (reason as? com.google.android.gms.common.api.ApiException)?.statusCode
             AppLog.w("Cloud", "Google 授權畫面結束 resultCode=${result.resultCode} " +
                 "statusCode=$code data=${result.data != null} extras=[$extras]", reason)
@@ -278,16 +285,20 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 10 -> "Google 登入設定錯誤（10）：Google Cloud 找不到符合套件名稱與 SHA-1 的 Android OAuth 用戶端"
                 12500, 8 -> "Google 登入失敗（$code）：請確認 OAuth 同意畫面已設定，且帳號已加入測試使用者"
                 7 -> "Google 登入失敗（7）：網路連線問題"
-                null, 12501, 16 -> "Google 登入畫面已關閉（${code ?: "無代碼"}），請再按一次「連結 Google」"
+                null, 12501, 16 -> "Google 登入畫面已關閉（${code ?: "無代碼"}），請再試一次"
                 else -> "Google 登入失敗（$code）：${reason?.message.orEmpty()}"
             }
         }
     }
-    /** Runs [action] with a Drive token, showing Google's account/consent sheet when needed. */
-    fun withCloud(action: suspend (String) -> Unit) {
+    /**
+     * Runs [action]; whenever it needs Google's consent for an account
+     * ([CloudAuthRequired]), shows that sheet and runs it again afterwards.
+     * Only one sheet is open at a time; other actions wait for it.
+     */
+    fun withCloud(action: suspend () -> Unit) {
         scope.launch {
             try {
-                action(CloudDrive.token(context))
+                action()
             } catch (e: CloudAuthRequired) {
                 AppLog.i("Cloud", "需要 Google 授權畫面")
                 val pending = e.result.pendingIntent
@@ -298,12 +309,13 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                     pendingCloudActions += action
                     if (!cloudAuthOpen) {
                         cloudAuthOpen = true
+                        cloudAuthAccount = e.account
                         cloudAuthLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
                     } else AppLog.i("Cloud", "登入畫面已開啟，動作排入等待")
                 }
             } catch (e: Exception) {
                 cloudLoading = false
-                AppLog.e("Cloud", "取得 Google 權杖失敗", e)
+                AppLog.e("Cloud", "Google 雲端操作失敗", e)
                 // ApiException 10 = the app's Android OAuth client is missing or its SHA-1 differs.
                 val text = e.message ?: e.javaClass.simpleName
                 cloudStatus = "Google 雲端連線失敗"
@@ -312,20 +324,75 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             }
         }
     }
+    // Adding an account: Android's account picker, then Drive consent for it.
+    val chooseAccountLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val then = afterAccountAdded
+        afterAccountAdded = null
+        val name = result.data?.getStringExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME)
+        if (result.resultCode != Activity.RESULT_OK || name.isNullOrBlank()) {
+            cloudLoading = false
+            notice = "已取消新增帳號"
+        } else {
+            withCloud {
+                withContext(Dispatchers.IO) { CloudDrive.tokenBlocking(context, name) }
+                val isNew = name !in CloudDrive.accounts(context)
+                CloudDrive.addAccount(context, name)
+                cloudAccountCount = CloudDrive.accounts(context).size
+                notice = if (isNew) "已新增雲端帳號（共 $cloudAccountCount 個）" else "此帳號已在清單中"
+                then?.invoke()
+            }
+        }
+    }
+    fun addCloudAccount(then: (suspend () -> Unit)? = null) {
+        afterAccountAdded = then
+        runCatching {
+            chooseAccountLauncher.launch(android.accounts.AccountManager.newChooseAccountIntent(
+                null, null, arrayOf("com.google"), null, null, null, null))
+        }.onFailure { notice = "無法開啟帳號選擇畫面"; AppLog.e("Cloud", "帳號選擇畫面失敗", it) }
+    }
+    /** Like [withCloud], but first asks for an account if the pool is empty. */
+    fun withAccounts(action: suspend () -> Unit) {
+        if (CloudDrive.accounts(context).isEmpty()) addCloudAccount(action) else withCloud(action)
+    }
     fun loadCloud() {
         cloudLoading = true
         cloudStatus = "正在讀取 Google 雲端…"
-        withCloud { token ->
+        withAccounts {
             cloudLoading = true
-            try {
-                cloudMedia = withContext(Dispatchers.IO) { CloudDrive.list(token) }
-                cloudStatus = "Google 雲端 · ${cloudMedia.size} 個備份"
-            } catch (e: Exception) {
-                AppLog.e("Cloud", "讀取雲端清單失敗", e)
-                cloudStatus = "Google 雲端讀取失敗"
-                notice = "Google 雲端讀取失敗：${e.message ?: e.javaClass.simpleName}"
-            }
+            val listing = withContext(Dispatchers.IO) { CloudDrive.listAll(context) }
+            cloudMedia = listing.items
+            val accounts = CloudDrive.accounts(context).size
+            cloudStatus = "Google 雲端 · ${cloudMedia.size} 個備份 · $accounts 個帳號" +
+                if (listing.needAuth.isNotEmpty()) " · ${listing.needAuth.size} 個需重新連結" else ""
             cloudLoading = false
+            if (listing.errors.isNotEmpty()) notice = "部分帳號讀取失敗：${listing.errors.first()}"
+            // Ask to reconnect the first expired account; the list reloads afterwards.
+            listing.needAuth.firstOrNull()?.let { throw it }
+        }
+    }
+    fun loadAccountQuotas() {
+        scope.launch {
+            val accounts = CloudDrive.accounts(context)
+            accountQuotas = accounts.associateWith { "讀取中…" to -1f }
+            accounts.forEach { email ->
+                val line = withContext(Dispatchers.IO) {
+                    try {
+                        val quota = CloudDrive.quota(CloudDrive.tokenBlocking(context, email), email)
+                        if (quota.limit == null) "已用 ${readableSize(quota.usage)} · 無上限" to 0f
+                        else ("已用 ${readableSize(quota.usage)} / ${readableSize(quota.limit)}" +
+                            " · 可備份 ${readableSize(quota.usable)}" +
+                            if (quota.usable == 0L) "（已滿）" else "") to
+                            (quota.usage.toFloat() / quota.limit.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    } catch (e: CloudAuthRequired) {
+                        "需要重新連結" to -2f
+                    } catch (e: Exception) {
+                        "讀取失敗：${e.message}" to -1f
+                    }
+                }
+                accountQuotas = accountQuotas + (email to line)
+            }
         }
     }
     LaunchedEffect(browserMode) {
@@ -336,7 +403,11 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     fun startBackup(items: List<LocalMedia>) {
         val local = items.filter { !CloudDrive.isCloud(it) }.distinctBy { it.key }
         if (local.isEmpty()) { notice = "沒有可備份的本機檔案"; return }
-        withCloud {
+        withAccounts {
+            // Make sure every account in the pool is connected before uploading.
+            withContext(Dispatchers.IO) {
+                CloudDrive.accounts(context).forEach { CloudDrive.tokenBlocking(context, it) }
+            }
             if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(
                     Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -348,7 +419,10 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     }
     fun startRestore(items: List<LocalMedia>) {
         if (items.isEmpty()) { notice = "沒有可下載的雲端檔案"; return }
-        withCloud {
+        withAccounts {
+            withContext(Dispatchers.IO) {
+                items.forEach { CloudDrive.tokenFor(context, it) }
+            }
             if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(
                     Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -428,7 +502,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                         "已存在略過 ${out.getInt(CloudBackupWorker.SKIPPED, 0)} 個" +
                         (out.getInt(CloudBackupWorker.FAILED, 0).takeIf { it > 0 }?.let { "，失敗 $it 個" } ?: "") +
                         (if (error.isNotBlank()) "\n$error" else "")
-                    if (CloudDrive.cachedToken() != null) loadCloud()
+                    if (CloudDrive.accounts(context).isNotEmpty()) loadCloud()
                 }
             }
             else -> Unit
@@ -662,6 +736,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 notice = "已取消$kind（已完成的檔案保留）"
             },
             onCloudHelp = { showCloudGuide = true },
+            cloudAccountCount = cloudAccountCount,
+            onCloudAccounts = { showCloudAccounts = true; loadAccountQuotas() },
             cloudAll = cloudMedia,
             cloudFolder = cloudFolder,
             onCloudFolder = { cloudFolder = FolderNavigation.normalize(it); selected = emptySet() },
@@ -727,6 +803,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 }
             },
             onClearSelection = { selected = emptySet() },
+            onSelectAll = { shown -> selected = GallerySelection.toggleAll(selected, shown.map { it.key }) },
             onFileAction = { kind ->
                 if (browserMode == "雲端") {
                     // Cloud items: download back to the device, or delete (to Drive's trash).
@@ -795,6 +872,38 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
 
     if (showCloudGuide) CloudSetupGuideDialog(onDismiss = { showCloudGuide = false })
 
+    if (showCloudAccounts) {
+        CloudAccountsDialog(
+            accounts = remember(accountsVersion, cloudAccountCount) { CloudDrive.accounts(context) },
+            quotas = accountQuotas,
+            onAdd = { addCloudAccount { loadAccountQuotas(); loadCloud() } },
+            onMove = { email, step ->
+                val list = CloudDrive.accounts(context).toMutableList()
+                val i = list.indexOf(email)
+                val j = (i + step).coerceIn(0, list.lastIndex)
+                if (i >= 0 && i != j) { list.add(j, list.removeAt(i)); CloudDrive.setAccounts(context, list) }
+                accountsVersion++
+            },
+            onRemove = { email ->
+                CloudDrive.removeAccount(context, email)
+                cloudAccountCount = CloudDrive.accounts(context).size
+                accountsVersion++
+                cloudMedia = cloudMedia.filter { it.cloudAccount != email }
+                notice = "已從 My Player 移除帳號（雲端檔案保留）"
+            },
+            onReconnect = { email ->
+                withCloud {
+                    withContext(Dispatchers.IO) { CloudDrive.tokenBlocking(context, email, forceRefresh = true) }
+                    loadAccountQuotas()
+                    loadCloud()
+                }
+            },
+            onGuide = { showCloudGuide = true },
+            onDismiss = { showCloudAccounts = false },
+            onRefresh = { accountsVersion++; loadAccountQuotas() }
+        )
+    }
+
     folderDeleteRequest?.let { (path, items) ->
         val bytes = items.sumOf { it.size }
         AlertDialog(
@@ -828,17 +937,21 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                     cloudTrashItems = emptyList()
                     val trashFolder = cloudTrashFolder
                     cloudTrashFolder = null
-                    withCloud { token ->
+                    withCloud {
                         var removed = 0
                         val errors = mutableListOf<String>()
                         withContext(Dispatchers.IO) {
+                            // Tokens first (outside runCatching) so consent can be asked.
+                            val tokens = (items.mapNotNull { it.cloudAccount } +
+                                CloudDrive.accounts(context)).distinct()
+                                .associateWith { CloudDrive.tokenBlocking(context, it) }
                             items.forEach { item ->
-                                runCatching { CloudDrive.trash(token, item) }
+                                runCatching { CloudDrive.trash(CloudDrive.tokenFor(context, item), item) }
                                     .onSuccess { removed++ }
                                     .onFailure { errors += "${item.name}：${it.message}" }
                             }
                             if (trashFolder != null && errors.isEmpty()) runCatching {
-                                CloudDrive.trashFolder(token, trashFolder)
+                                tokens.values.forEach { CloudDrive.trashFolder(it, trashFolder) }
                             }.onFailure { AppLog.w("Cloud", "雲端資料夾 $trashFolder 移到垃圾桶失敗", it) }
                         }
                         selected = emptySet()
@@ -915,6 +1028,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             },
             onClearLog = { AppLog.clear(); notice = "已清除除錯紀錄" },
             onCloudGuide = { showSettings = false; showCloudGuide = true },
+            onCloudAccounts = { showSettings = false; showCloudAccounts = true; loadAccountQuotas() },
             onDismiss = { showSettings = false },
             onSave = { size, opacity, delay, offset, playBtn ->
                 showPlayButton = playBtn
@@ -947,6 +1061,7 @@ private fun PlaybackSettingsDialog(
     onCopyLog: () -> Unit,
     onClearLog: () -> Unit,
     onCloudGuide: () -> Unit,
+    onCloudAccounts: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (Float, Float, Int, Float, Boolean) -> Unit,
     onRequestManage: () -> Unit
@@ -1033,7 +1148,10 @@ private fun PlaybackSettingsDialog(
                 Text("Google 雲端備份", style = MaterialTheme.typography.bodyMedium)
                 Text("第一次使用前，要先在 Google Cloud 建立 App 的登入設定。",
                     color = UiColors.Subtle, style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = onCloudGuide) { Text("Google 雲端設定教學") }
+                Row {
+                    TextButton(onClick = onCloudAccounts) { Text("雲端帳號管理") }
+                    TextButton(onClick = onCloudGuide) { Text("設定教學") }
+                }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 Text("除錯紀錄", style = MaterialTheme.typography.bodyMedium)
                 Text("包含裝置資訊、錯誤訊息與最近操作（不含帳號權杖與檔案內容），複製後可貼給開發者。",

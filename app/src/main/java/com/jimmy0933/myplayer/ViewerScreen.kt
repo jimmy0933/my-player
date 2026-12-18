@@ -219,7 +219,7 @@ fun ViewerScreen(
             AsyncImage(
                 model = ImageRequest.Builder(context).data(media.uri).crossfade(false)
                     .apply {
-                        if (CloudDrive.isCloud(media)) CloudDrive.cachedToken()?.let {
+                        if (CloudDrive.isCloud(media)) CloudDrive.cachedToken(media.cloudAccount)?.let {
                             addHeader("Authorization", "Bearer $it")
                         }
                     }.build(),

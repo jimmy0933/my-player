@@ -24,4 +24,12 @@ class GallerySelectionTest {
         assertTrue(next.isEmpty())
         assertFalse(GallerySelection.active(next))
     }
+
+    @org.junit.Test
+    fun toggleAllSelectsShownThenClearsThem() {
+        val some = GallerySelection.toggleAll(setOf("x"), listOf("a", "b"))
+        org.junit.Assert.assertEquals(setOf("x", "a", "b"), some)
+        org.junit.Assert.assertEquals(setOf("x"), GallerySelection.toggleAll(some, listOf("a", "b")))
+        org.junit.Assert.assertEquals(setOf("a", "b"), GallerySelection.toggleAll(setOf("a"), listOf("a", "b")))
+    }
 }

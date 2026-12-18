@@ -88,12 +88,16 @@ fun GalleryScreen(
     onSelect: (LocalMedia) -> Unit,
     onFavoriteSelection: () -> Unit,
     onClearSelection: () -> Unit,
+    onSelectAll: (List<LocalMedia>) -> Unit = {},
     onFileAction: (String) -> Unit,
     onOpenSettings: () -> Unit,
     cloudStatus: String = "",
     cloudLoading: Boolean = false,
     onCloudConnect: () -> Unit = {},
     onCloudHelp: () -> Unit = {},
+    /** Number of Google accounts in the app's cloud pool. */
+    cloudAccountCount: Int = 0,
+    onCloudAccounts: () -> Unit = {},
     /** Running background transfers: kind ("上傳"/"下載"), text, fraction (-1 unknown). */
     transferLines: List<Triple<String, String, Float>> = emptyList(),
     onCancelTransfer: (String) -> Unit = {},
@@ -240,6 +244,13 @@ fun GalleryScreen(
                 color = if (selectionMode) UiColors.Mint else Color.White
             )
             if (selectionMode) {
+                val allShownSelected = visibleMedia.isNotEmpty() &&
+                    visibleMedia.all { it.key in selected }
+                IconButton(onClick = { onSelectAll(visibleMedia) }) {
+                    Icon(if (allShownSelected) Icons.Default.Deselect else Icons.Default.SelectAll,
+                        if (allShownSelected) "取消全選" else "全選此處的影片與照片",
+                        tint = UiColors.Mint)
+                }
                 IconButton(onClick = { onFileAction("刪除") }) {
                     Icon(Icons.Default.DeleteOutline, "刪除已選影片或照片",
                         tint = Color(0xFFFFA4A9))
@@ -328,6 +339,13 @@ fun GalleryScreen(
                                 "（${readableSize(folderSizes[shownFolder] ?: 0L)}）") },
                             leadingIcon = { Icon(Icons.Default.DeleteOutline, null) },
                             onClick = { menuOpen = false; onFolderAction(shownFolder, "刪除") }
+                        )
+                    }
+                    if (!selectionMode && visibleMedia.isNotEmpty()) {
+                        DropdownMenuItem(
+                            text = { Text("全選（${visibleMedia.size}）") },
+                            leadingIcon = { Icon(Icons.Default.SelectAll, null) },
+                            onClick = { menuOpen = false; onSelectAll(visibleMedia) }
                         )
                     }
                     if (!selectionMode && !cloudMode && visibleMedia.isNotEmpty()) {
@@ -479,11 +497,15 @@ fun GalleryScreen(
                     color = Color.White, fontSize = 13.sp, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
                 )
-                if (CloudDrive.cachedToken() == null) {
+                if (cloudAccountCount == 0) {
                     TextButton(onClick = onCloudHelp) { Text("設定教學", color = UiColors.Subtle) }
+                } else {
+                    TextButton(onClick = onCloudAccounts) {
+                        Text("帳號 $cloudAccountCount", color = UiColors.Subtle)
+                    }
                 }
                 TextButton(onClick = onCloudConnect, enabled = !cloudLoading) {
-                    Text(if (CloudDrive.cachedToken() == null) "連結 Google" else "重新整理",
+                    Text(if (cloudAccountCount == 0) "連結 Google" else "重新整理",
                         color = UiColors.Mint)
                 }
             }
@@ -502,7 +524,7 @@ fun GalleryScreen(
                     Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                     when {
                         cloudLoading -> "正在讀取 Google 雲端…"
-                        CloudDrive.cachedToken() == null -> "按上方「連結 Google」登入後，即可播放雲端備份。\n第一次使用請先看「設定教學」，在 Google Cloud 建立登入設定。"
+                        cloudAccountCount == 0 -> "按上方「連結 Google」登入後，即可播放雲端備份。\n第一次使用請先看「設定教學」，在 Google Cloud 建立登入設定。"
                         else -> "雲端還沒有備份。長按選取本機影片或照片，\n從右上選單選「備份到 Google 雲端」。"
                     }
                 )

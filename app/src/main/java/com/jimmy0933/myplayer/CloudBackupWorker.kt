@@ -93,25 +93,34 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
         AppLog.i(javaClass.simpleName, "開始（第 ${runAttemptCount + 1} 次）")
         runCatching { setForeground(notification("準備中…", -1)) }
             .onFailure { AppLog.e(javaClass.simpleName, "無法以前景服務執行（離開 App 後可能被系統暫停）", it) }
-        val token = try {
-            CloudDrive.token(context)
-        } catch (e: CloudAuthRequired) {
-            return Result.failure(workDataOf(ERROR to "請先在 My Player 的「雲端」分頁登入 Google"))
-        } catch (e: Exception) {
-            AppLog.e("CloudBackupWorker", "取得權杖失敗", e)
-            return Result.retry()
+        // The account pool: every account that is authorized right now, in the
+        // user's order, with its usable space (1 GB is always kept free).
+        val accounts = CloudDrive.accounts(context)
+        if (accounts.isEmpty()) {
+            return Result.failure(workDataOf(ERROR to "請先在「雲端」分頁新增 Google 帳號"))
         }
-        val folder: String
-        val cloud: List<LocalMedia>
-        try {
-            folder = CloudDrive.folderId(token)
-            cloud = CloudDrive.list(token)
-        } catch (e: Exception) {
-            AppLog.e("CloudBackupWorker", "無法讀取雲端資料夾", e)
-            return if (runAttemptCount < 3) Result.retry()
-            else Result.failure(workDataOf(ERROR to (e.message ?: "無法連線 Google 雲端")))
+        val slots = mutableListOf<Slot>()
+        val cloud = mutableListOf<LocalMedia>()
+        var networkTrouble = false
+        for (account in accounts) {
+            try {
+                val token = CloudDrive.tokenBlocking(context, account)
+                val quota = CloudDrive.quota(token, account)
+                slots += Slot(account, CloudDrive.folderId(token), quota.usable)
+                cloud += CloudDrive.list(token, account)
+                AppLog.i(javaClass.simpleName, "帳號 #${accounts.indexOf(account) + 1} 可用 " +
+                    "${if (quota.limit == null) "無上限" else readableSize(quota.usable)}")
+            } catch (e: CloudAuthRequired) {
+                AppLog.w(javaClass.simpleName, "帳號 $account 需要重新連結，本次略過")
+            } catch (e: Exception) {
+                networkTrouble = true
+                AppLog.e(javaClass.simpleName, "帳號 $account 無法讀取", e)
+            }
         }
-        val folderCache = mutableMapOf<String, String>()
+        if (slots.isEmpty()) {
+            return if (networkTrouble && runAttemptCount < 3) Result.retry()
+            else Result.failure(workDataOf(ERROR to "沒有可用的雲端帳號，請到「雲端」分頁重新連結"))
+        }
         var done = 0
         var skipped = 0
         var failed = 0
@@ -138,22 +147,26 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
             if (isStopped) break
             if (!CloudDrive.alreadyBackedUp(item, cloud)) {
                 try {
-                    val target = CloudDrive.ensurePath(
-                        CloudDrive.tokenBlocking(context), folder, item.relativePath, folderCache)
-                    CloudDrive.upload(context, item, target,
-                        tokenProvider = { CloudDrive.tokenBlocking(context) }
-                    ) { sent, total ->
-                        // Cancel (notification or in-app) stops mid-file, not after it.
-                        if (isStopped) throw java.io.InterruptedIOException("已取消")
-                        val percent = ((sent * 100) / total.coerceAtLeast(1)).toInt()
-                        runCatching {
-                            setForegroundAsync(notification(
-                                "${index + 1}/${items.size} ${item.name}（$percent%）", percent))
-                            setProgressAsync(workDataOf(
-                                DONE to index, TOTAL to items.size,
-                                CURRENT to item.name, PERCENT to percent))
+                    // First account (in order) with room; on "storage full" from
+                    // Google, mark that account full and move on to the next one.
+                    var uploaded = false
+                    for (slot in slots) {
+                        if (slot.usable < item.size) continue
+                        try {
+                            val target = CloudDrive.ensurePath(CloudDrive.tokenBlocking(context, slot.email),
+                                slot.root, item.relativePath, slot.folders)
+                            uploadTo(context, item, slot, target, index, items.size)
+                            slot.usable -= item.size
+                            uploaded = true
+                            break
+                        } catch (e: DriveHttpException) {
+                            if (!e.quotaExceeded) throw e
+                            AppLog.w(javaClass.simpleName, "帳號 ${slot.email} 空間已滿，改用下一個")
+                            slot.usable = 0
                         }
                     }
+                    if (!uploaded) throw java.io.IOException(
+                        "所有雲端帳號空間都不足（每個帳號保留 1 GB），請新增帳號")
                     done++
                 } catch (e: Exception) {
                     failed++
@@ -171,5 +184,30 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
         AppLog.i(javaClass.simpleName, "結束：成功 $done，略過 $skipped，失敗 $failed / $total，" +
             "佇列剩 ${pending(context)}")
         return if (failed > 0) Result.failure(output) else Result.success(output)
+    }
+
+    private fun accountNumber(slot: Slot): Int =
+        CloudDrive.accounts(applicationContext).indexOf(slot.email) + 1
+
+    private class Slot(val email: String, val root: String, var usable: Long) {
+        val folders = mutableMapOf<String, String>()
+    }
+
+    private fun uploadTo(context: Context, item: LocalMedia, slot: Slot, target: String,
+                         index: Int, count: Int) {
+                    CloudDrive.upload(context, item, target,
+                        tokenProvider = { CloudDrive.tokenBlocking(context, slot.email) }
+                    ) { sent, total ->
+                        // Cancel (notification or in-app) stops mid-file, not after it.
+                        if (isStopped) throw java.io.InterruptedIOException("已取消")
+                        val percent = ((sent * 100) / total.coerceAtLeast(1)).toInt()
+                        runCatching {
+                            setForegroundAsync(notification(
+                                "${index + 1}/${count} ${item.name}（$percent%）· 帳號 #${accountNumber(slot)}", percent))
+                            setProgressAsync(workDataOf(
+                                DONE to index, TOTAL to count,
+                                CURRENT to item.name, PERCENT to percent))
+                        }
+                    }
     }
 }

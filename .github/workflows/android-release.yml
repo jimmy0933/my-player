@@ -197,10 +197,10 @@ jobs:
           MODE="${{ steps.signing.outputs.mode }}"
           if [[ "$MODE" == "release" ]]; then
             SRC=app/build/outputs/apk/release/app-release.apk
-            NAME=MyPlayer-v1.1.35-signed.apk
+            NAME=MyPlayer-v1.1.36-signed.apk
           else
             SRC=app/build/outputs/apk/debug/app-debug.apk
-            NAME=MyPlayer-v1.1.35-debug-signed.apk
+            NAME=MyPlayer-v1.1.36-debug-signed.apk
           fi
           test -s "$SRC"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$SRC"
@@ -219,9 +219,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          TAG="v1.1.35"
+          TAG="v1.1.36"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v1.1.35 · cloud videos start from the beginning
+          # My Player v1.1.36 · multiple Google accounts, select all
+
+          Add several Google accounts under Settings → 雲端帳號管理, or from the
+          cloud tab. Backups fill them in the listed order. Each account keeps
+          1 GB free, and when one is full the next account is used
+          automatically. The cloud tab shows the backups of all accounts
+          together. The account screen shows each account's usage, free space and
+          status (in use, waiting, full, needs reconnecting), and lets you
+          reorder, reconnect or remove accounts. Existing backups belong to the
+          first account. Selecting files now has 全選 / 取消全選 for everything
+          shown in the current folder. E-mail addresses are masked in the
+          copied debug log.
+
+          ## v1.1.35 · cloud videos start from the beginning
 
           Videos played from Google Drive backups (雲端 tab) always start at the
           beginning and no longer save a resume position. Local videos still
@@ -468,9 +481,9 @@ jobs:
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.apk --clobber
-            gh release edit "$TAG" --title "My Player v1.1.35 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+            gh release edit "$TAG" --title "My Player v1.1.36 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
           else
-            gh release create "$TAG" dist/*.apk --title "My Player v1.1.35 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+            gh release create "$TAG" dist/*.apk --title "My Player v1.1.36 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
           fi
           gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name' | while IFS= read -r old_tag; do
             if [[ -n "$old_tag" && "$old_tag" != "$TAG" ]]; then

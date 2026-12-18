@@ -71,7 +71,7 @@ object CloudThumbs {
         val link = media.thumbnailUrl ?: throw IOException("Drive 尚未產生縮圖")
         // Ask for a sharper size than Drive's default 220 px.
         val url = link.replace(Regex("=s\\d+$"), "=s$SIZE")
-        for (token in listOf(CloudDrive.tokenBlocking(context), null)) {
+        for (token in listOf(CloudDrive.tokenFor(context, media), null)) {
             val connection = get(url, token)
             try {
                 val code = connection.responseCode
@@ -88,7 +88,7 @@ object CloudThumbs {
     }
 
     private fun scaledImage(context: Context, media: LocalMedia): Bitmap {
-        val token = CloudDrive.tokenBlocking(context)
+        val token = CloudDrive.tokenFor(context, media)
         val bytes = get(media.uri.toString(), token).let { connection ->
             try {
                 if (connection.responseCode !in 200..299) throw IOException("HTTP ${connection.responseCode}")
@@ -133,7 +133,7 @@ object CloudThumbs {
             if (fetched > 24L * 1024 * 1024) throw IOException("讀取過多，放棄取幀")
             val start = index * block
             val end = start + block - 1
-            val connection = get(media.uri.toString(), CloudDrive.tokenBlocking(context), "bytes=$start-$end")
+            val connection = get(media.uri.toString(), CloudDrive.tokenFor(context, media), "bytes=$start-$end")
             val data = try {
                 val code = connection.responseCode
                 if (code != 206 && code != 200) throw IOException("HTTP $code")

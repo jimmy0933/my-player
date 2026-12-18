@@ -39,7 +39,8 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
             .put("uri", media.uri.toString()).put("name", media.name).put("mime", media.mime)
             .put("size", media.size).put("path", media.relativePath)
             .put("video", media.isVideo).put("date", media.dateAdded)
-            .put("duration", media.durationMs).toString()
+            .put("duration", media.durationMs)
+            .put("account", media.cloudAccount ?: "").toString()
 
         private fun decode(raw: String): LocalMedia? = runCatching {
             val json = JSONObject(raw)
@@ -49,7 +50,8 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
                 name = json.getString("name"), mime = json.optString("mime"),
                 size = json.optLong("size"), dateAdded = json.optLong("date"),
                 durationMs = json.optLong("duration"), relativePath = json.optString("path"),
-                isVideo = json.optBoolean("video")
+                isVideo = json.optBoolean("video"),
+                cloudAccount = json.optString("account").takeIf { it.isNotBlank() }
             )
         }.getOrNull()
 
@@ -128,7 +130,9 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
                 "略過（${CloudDrive.restoreFolder(item)} 已有同名同大小）：${item.name}")
             if (exists) skipped++ else {
                 try {
-                    val token = CloudDrive.token(context)
+                    val token = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        CloudDrive.tokenFor(context, item)
+                    }
                     CloudDrive.download(context, item, token) { received, total ->
                         // Cancel (notification or in-app) stops mid-file, not after it.
                         if (isStopped) throw java.io.InterruptedIOException("已取消")

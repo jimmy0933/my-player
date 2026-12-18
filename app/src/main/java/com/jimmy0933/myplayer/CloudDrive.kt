@@ -26,69 +26,157 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
-/** Thrown when Google needs the user to pick an account or approve Drive access. */
-class CloudAuthRequired(val result: AuthorizationResult) : Exception("需要登入 Google 帳號")
+/** Thrown when Google needs the user to approve Drive access for [account]. */
+class CloudAuthRequired(val result: AuthorizationResult, val account: String? = null) :
+    Exception("需要登入 Google 帳號${account?.let { "（$it）" } ?: ""}")
+
+/** Drive HTTP error with Google's machine-readable reason, e.g. storageQuotaExceeded. */
+class DriveHttpException(val code: Int, val reason: String?, message: String) : IOException(message) {
+    val quotaExceeded: Boolean get() = reason == "storageQuotaExceeded" ||
+        reason == "quotaExceeded" && message?.contains("storage", ignoreCase = true) == true
+}
 
 /**
  * Google Drive backup using only the drive.file scope: My Player can see
  * and stream the files it uploaded itself, never the rest of the user's Drive.
- * Backups live in one Drive folder named [FOLDER_NAME].
+ * Backups live in one Drive folder named [FOLDER_NAME] in each account.
+ *
+ * Several Google accounts form one pool managed by the app: uploads fill the
+ * accounts in the user's order, keeping [RESERVE_BYTES] free in each, and the
+ * cloud tab shows every account's backups merged. Each backup remembers its
+ * account ([LocalMedia.cloudAccount]) for playback, download and delete.
  */
 object CloudDrive {
     const val FOLDER_NAME = "MyPlayer 備份"
     const val KEY_PREFIX = "gdrive:"
+    /** Left free in every account (Gmail and Photos share the same storage). */
+    const val RESERVE_BYTES = 1L shl 30
     private const val SCOPE = "https://www.googleapis.com/auth/drive.file"
     private const val API = "https://www.googleapis.com/drive/v3"
     private const val UPLOAD = "https://www.googleapis.com/upload/drive/v3/files"
     private const val FOLDER_MIME = "application/vnd.google-apps.folder"
     /** Multiple of 256 KiB, as Drive's resumable upload requires. */
     private const val CHUNK = 8 * 1024 * 1024
+    private const val ACCOUNTS = "cloud_accounts"
 
-    @Volatile private var token: String? = null
-    @Volatile private var tokenTime = 0L
+    /** account email -> (token, time obtained) */
+    private val tokens = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
     private const val TOKEN_REUSE_MS = 40 * 60 * 1000L
 
-    private fun request(): AuthorizationRequest =
-        AuthorizationRequest.builder().setRequestedScopes(listOf(Scope(SCOPE))).build()
+    data class Quota(val email: String, val limit: Long?, val usage: Long) {
+        /** Bytes still usable for backups after keeping [RESERVE_BYTES] free. */
+        val usable: Long get() = if (limit == null) Long.MAX_VALUE
+            else (limit - usage - RESERVE_BYTES).coerceAtLeast(0L)
+    }
+
+    private fun prefs(context: Context) =
+        context.getSharedPreferences("my_player_preferences", Context.MODE_PRIVATE)
+
+    /** Account emails in upload order. */
+    fun accounts(context: Context): List<String> = runCatching {
+        val array = org.json.JSONArray(prefs(context).getString(ACCOUNTS, "[]"))
+        (0 until array.length()).map { array.getString(it) }
+    }.getOrDefault(emptyList())
+
+    fun setAccounts(context: Context, list: List<String>) {
+        prefs(context).edit().putString(ACCOUNTS,
+            org.json.JSONArray(list.distinct()).toString()).apply()
+    }
+
+    fun addAccount(context: Context, email: String) {
+        if (email !in accounts(context)) setAccounts(context, accounts(context) + email)
+        AppLog.i("Cloud", "新增雲端帳號（共 ${accounts(context).size} 個）")
+    }
+
+    /** Only forgets the account in My Player; its Drive files stay. */
+    fun removeAccount(context: Context, email: String) {
+        setAccounts(context, accounts(context) - email)
+        tokens.remove(email)
+    }
+
+    private fun request(account: String?): AuthorizationRequest =
+        AuthorizationRequest.builder().setRequestedScopes(listOf(Scope(SCOPE))).apply {
+            if (account != null) setAccount(android.accounts.Account(account, "com.google"))
+        }.build()
 
     fun isCloud(media: LocalMedia): Boolean = media.uri.host == "www.googleapis.com"
 
-    /** Latest token without blocking; for image headers in Compose. */
-    fun cachedToken(): String? = token
+    /** Latest token for [account] (or any account) without blocking; for image headers. */
+    fun cachedToken(account: String? = null): String? =
+        (if (account != null) tokens[account] else tokens.values.firstOrNull())?.first
 
-    private fun remember(result: AuthorizationResult): String {
+    private fun remember(account: String, result: AuthorizationResult): String {
         val value = result.accessToken ?: throw IOException("Google 沒有回傳存取權杖")
-        token = value
-        tokenTime = System.currentTimeMillis()
+        tokens[account] = value to System.currentTimeMillis()
         return value
     }
 
-    /** Stores a token from the consent screen's result intent. */
-    fun completeAuthorization(activity: Activity, data: Intent?): String {
+    /** Stores a token from the consent screen's result intent for [account]. */
+    fun completeAuthorization(activity: Activity, data: Intent?, account: String): String {
         val result = Identity.getAuthorizationClient(activity).getAuthorizationResultFromIntent(data)
-        return remember(result)
+        return remember(account, result)
     }
 
+    /** Reads Google's status code from a cancelled/failed consent result, if any. */
+    fun authorizationError(activity: Activity, data: Intent?): Throwable? = runCatching {
+        Identity.getAuthorizationClient(activity).getAuthorizationResultFromIntent(data)
+    }.exceptionOrNull()
+
     /**
-     * Blocking: call from a background thread. Returns a fresh token if Drive
-     * access was already granted, else throws [CloudAuthRequired].
+     * Blocking: call from a background thread. Returns a fresh token for
+     * [account] if Drive access was already granted, else throws [CloudAuthRequired].
      */
-    fun tokenBlocking(context: Context, forceRefresh: Boolean = false): String {
-        val current = token
+    fun tokenBlocking(context: Context, account: String, forceRefresh: Boolean = false): String {
+        val current = tokens[account]
         if (!forceRefresh && current != null &&
-            System.currentTimeMillis() - tokenTime < TOKEN_REUSE_MS) return current
-        val task = Identity.getAuthorizationClient(context).authorize(request())
+            System.currentTimeMillis() - current.second < TOKEN_REUSE_MS) return current.first
+        val task = Identity.getAuthorizationClient(context).authorize(request(account))
         val result = try {
             Tasks.await(task, 30, TimeUnit.SECONDS)
         } catch (e: java.util.concurrent.ExecutionException) {
             throw (e.cause as? Exception) ?: e
         }
-        if (result.hasResolution()) throw CloudAuthRequired(result)
-        return remember(result)
+        if (result.hasResolution()) throw CloudAuthRequired(result, account)
+        return remember(account, result)
     }
 
-    suspend fun token(context: Context): String =
-        withContext(Dispatchers.IO) { tokenBlocking(context) }
+    /** Token for the account a backup lives in (old backups: the first account). */
+    fun tokenFor(context: Context, media: LocalMedia): String =
+        tokenBlocking(context, media.cloudAccount ?: accounts(context).firstOrNull()
+            ?: throw IOException("尚未新增雲端帳號"))
+
+    suspend fun token(context: Context, account: String): String =
+        withContext(Dispatchers.IO) { tokenBlocking(context, account) }
+
+    /** Storage used/limit for the token's account. limit null = unlimited. */
+    fun quota(token: String, email: String): Quota {
+        val json = jsonRequest("$API/about?fields=storageQuota(limit,usage)", "GET", token, null)
+        val q = json.optJSONObject("storageQuota")
+        return Quota(email,
+            q?.optString("limit")?.toLongOrNull(),
+            q?.optString("usage")?.toLongOrNull() ?: 0L)
+    }
+
+    data class Listing(val items: List<LocalMedia>, val needAuth: List<CloudAuthRequired>,
+                       val errors: List<String>)
+
+    /** All backups of every account, merged. Accounts needing consent are reported. */
+    fun listAll(context: Context): Listing {
+        val items = mutableListOf<LocalMedia>()
+        val needAuth = mutableListOf<CloudAuthRequired>()
+        val errors = mutableListOf<String>()
+        for (account in accounts(context)) {
+            try {
+                items += list(tokenBlocking(context, account), account)
+            } catch (e: CloudAuthRequired) {
+                needAuth += e
+            } catch (e: Exception) {
+                AppLog.e("Cloud", "讀取帳號 $account 失敗", e)
+                errors += "$account：${e.message}"
+            }
+        }
+        return Listing(items.sortedByDescending { it.dateAdded }, needAuth, errors)
+    }
 
     fun streamUrl(fileId: String): Uri = Uri.parse("$API/files/$fileId?alt=media")
 
@@ -104,7 +192,13 @@ object CloudDrive {
         val ok = responseCode in 200..299
         val stream = if (ok) inputStream else errorStream
         val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-        if (!ok) throw IOException(driveError(responseCode, text))
+        if (!ok) {
+            val reason = runCatching {
+                JSONObject(text).getJSONObject("error").getJSONArray("errors")
+                    .getJSONObject(0).getString("reason")
+            }.getOrNull()
+            throw DriveHttpException(responseCode, reason, driveError(responseCode, text))
+        }
         return text
     }
 
@@ -114,7 +208,8 @@ object CloudDrive {
         }.getOrNull()
         return when (code) {
             401 -> "Google 授權已過期，請再試一次"
-            403 -> "Google 雲端拒絕存取（$code）：${message ?: "請確認已啟用 Drive API"}"
+            403 -> if (body.contains("storageQuotaExceeded")) "Google 雲端空間已滿"
+                else "Google 雲端拒絕存取（$code）：${message ?: "請確認已啟用 Drive API"}"
             404 -> "雲端找不到檔案（404）"
             else -> "Google 雲端錯誤 $code：${message ?: body.take(120)}"
         }
@@ -180,7 +275,7 @@ object CloudDrive {
      * Every non-trashed photo and video My Player backed up, in any subfolder.
      * Folder grouping in the app comes from each file's original relative path.
      */
-    fun list(token: String): List<LocalMedia> {
+    fun list(token: String, account: String? = null): List<LocalMedia> {
         folderId(token)
         val fields = "nextPageToken,files(id,name,mimeType,size,createdTime,thumbnailLink," +
             "appProperties,videoMediaMetadata(durationMillis))"
@@ -215,7 +310,8 @@ object CloudDrive {
                     relativePath = props?.optString("relativePath").orEmpty(),
                     isVideo = isVideo,
                     thumbnailUrl = file.optString("thumbnailLink").takeIf { it.isNotBlank() },
-                    cloudSourceKey = props?.optString("localKey")?.takeIf { it.isNotBlank() }
+                    cloudSourceKey = props?.optString("localKey")?.takeIf { it.isNotBlank() },
+                    cloudAccount = account
                 )
             }
             page = json.optString("nextPageToken").takeIf { it.isNotBlank() }
@@ -442,7 +538,8 @@ object CloudDrive {
         if (!isCloud(media)) return ExoPlayer.Builder(context).build()
         val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
         val authorized = ResolvingDataSource.Factory(http) { spec ->
-            val value = runCatching { tokenBlocking(context) }.getOrNull() ?: token
+            val value = runCatching { tokenFor(context, media) }.getOrNull()
+                ?: cachedToken(media.cloudAccount)
             if (value == null) spec
             else spec.withAdditionalHeaders(mapOf("Authorization" to "Bearer $value"))
         }

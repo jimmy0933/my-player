@@ -76,7 +76,9 @@ object AppLog {
             append("所有檔案存取權：").append(MediaOperations.hasAllFilesAccess()).append('\n')
             append("媒體管理權限：").append(Build.VERSION.SDK_INT >= 31 &&
                 android.provider.MediaStore.canManageMedia(context)).append('\n')
-            append("Google 已連結：").append(CloudDrive.cachedToken() != null).append('\n')
+            val accounts = CloudDrive.accounts(context)
+            append("雲端帳號：").append(accounts.size).append(" 個，已取得權杖 ")
+                .append(accounts.count { CloudDrive.cachedToken(it) != null }).append('\n')
             append("套件：").append(context.packageName).append(" · 簽章 SHA-1：")
                 .append(signingSha1(context)).append('\n')
             append("Google Play 服務：").append(runCatching {
@@ -94,7 +96,10 @@ object AppLog {
         }.getOrDefault("").takeLast(40_000)
             // Defensive: never leak OAuth tokens if a library printed one.
             .replace(Regex("ya29\\.[A-Za-z0-9._-]+"), "ya29.***")
+        // Mask e-mail addresses (Google accounts) before the log leaves the phone.
+        val email = Regex("([A-Za-z0-9._%+-]{2})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+)")
         return "$header\n===== My Player 紀錄 =====\n$saved\n===== 系統 logcat（本 App）=====\n$logcat"
+            .replace(email, "$1***@$2")
     }
 
     /** The certificate Google matches against the OAuth client's SHA-1. */
