@@ -91,13 +91,23 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
         AppLog.init(context)
         AppLog.i(javaClass.simpleName, "開始（第 ${runAttemptCount + 1} 次）")
         runCatching { setForeground(notification("準備中…", -1)) }
-        val queued = prefs.getStringSet(QUEUE, emptySet()).orEmpty()
-        val items = queued.mapNotNull { raw -> decode(raw)?.let { raw to it } }
-        val local = MediaLibrary.load(context)
         var done = 0
         var skipped = 0
         var failed = 0
         var lastError = ""
+        val attempted = mutableSetOf<String>()
+        var total = 0
+        // Also picks up downloads requested while this run was in progress.
+        while (!isStopped) {
+        val queued = prefs.getStringSet(QUEUE, emptySet()).orEmpty() - attempted
+        if (queued.isEmpty()) break
+        attempted += queued
+        val bad = queued.filter { decode(it) == null }
+        if (bad.isNotEmpty()) prefs.edit().putStringSet(QUEUE,
+            prefs.getStringSet(QUEUE, emptySet()).orEmpty() - bad.toSet()).apply()
+        val items = queued.mapNotNull { raw -> decode(raw)?.let { raw to it } }
+        total += items.size
+        val local = MediaLibrary.load(context)
         for ((index, pair) in items.withIndex()) {
             if (isStopped) break
             val (raw, item) = pair
@@ -132,11 +142,12 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
             val remaining = prefs.getStringSet(QUEUE, emptySet()).orEmpty() - raw
             prefs.edit().putStringSet(QUEUE, remaining).apply()
         }
+        }
         val output = workDataOf(
             CloudBackupWorker.DONE to done, CloudBackupWorker.SKIPPED to skipped,
-            CloudBackupWorker.FAILED to failed, CloudBackupWorker.TOTAL to items.size,
+            CloudBackupWorker.FAILED to failed, CloudBackupWorker.TOTAL to total,
             CloudBackupWorker.ERROR to lastError)
-        AppLog.i(javaClass.simpleName, "結束：成功 $done，略過 $skipped，失敗 $failed / ${items.size}")
+        AppLog.i(javaClass.simpleName, "結束：成功 $done，略過 $skipped，失敗 $failed / $total")
         return if (failed > 0) Result.failure(output) else Result.success(output)
     }
 }

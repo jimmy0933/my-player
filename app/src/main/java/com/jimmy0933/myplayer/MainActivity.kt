@@ -154,7 +154,10 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     var cloudTrashItems by remember { mutableStateOf(emptyList<LocalMedia>()) }
     var cloudFolder by remember { mutableStateOf("") }
     var showCloudGuide by remember { mutableStateOf(false) }
-    var pendingCloudAction by remember { mutableStateOf<(suspend (String) -> Unit)?>(null) }
+    // Actions waiting for Google's sign-in sheet. Only one sheet may be open:
+    // a second launch would make Google cancel the first (status 16).
+    val pendingCloudActions = remember { mutableListOf<suspend (String) -> Unit>() }
+    var cloudAuthOpen by remember { mutableStateOf(false) }
 
     // Every user-facing result/error also goes into the copyable debug log.
     LaunchedEffect(notice) { AppLog.i("Notice", notice) }
@@ -244,11 +247,15 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     val cloudAuthLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
-        val action = pendingCloudAction
-        pendingCloudAction = null
+        val actions = pendingCloudActions.toList()
+        pendingCloudActions.clear()
+        cloudAuthOpen = false
         if (result.resultCode == Activity.RESULT_OK) {
             val token = runCatching { CloudDrive.completeAuthorization(activity, result.data) }
-            token.onSuccess { value -> if (action != null) scope.launch { action(value) } }
+            token.onSuccess { value ->
+                AppLog.i("Cloud", "Google 授權成功，執行 ${actions.size} 個等待中的動作")
+                actions.forEach { action -> scope.launch { action(value) } }
+            }
                 .onFailure {
                     AppLog.e("Cloud", "Google 登入結果無法解析", it)
                     notice = "Google 登入失敗：${it.message ?: "請再試一次"}"
@@ -267,7 +274,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 10 -> "Google 登入設定錯誤（10）：Google Cloud 找不到符合套件名稱與 SHA-1 的 Android OAuth 用戶端"
                 12500, 8 -> "Google 登入失敗（$code）：請確認 OAuth 同意畫面已設定，且帳號已加入測試使用者"
                 7 -> "Google 登入失敗（7）：網路連線問題"
-                null, 12501, 16 -> "Google 登入已取消或被拒絕（${code ?: "無代碼"}）。若沒有手動取消，請檢查 Google Cloud 的 OAuth 設定"
+                null, 12501, 16 -> "Google 登入畫面已關閉（${code ?: "無代碼"}），請再按一次「連結 Google」"
                 else -> "Google 登入失敗（$code）：${reason?.message.orEmpty()}"
             }
         }
@@ -284,8 +291,11 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                     cloudLoading = false
                     notice = "無法開啟 Google 登入畫面"
                 } else {
-                    pendingCloudAction = action
-                    cloudAuthLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
+                    pendingCloudActions += action
+                    if (!cloudAuthOpen) {
+                        cloudAuthOpen = true
+                        cloudAuthLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
+                    } else AppLog.i("Cloud", "登入畫面已開啟，動作排入等待")
                 }
             } catch (e: Exception) {
                 cloudLoading = false

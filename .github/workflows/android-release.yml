@@ -197,10 +197,10 @@ jobs:
           MODE="${{ steps.signing.outputs.mode }}"
           if [[ "$MODE" == "release" ]]; then
             SRC=app/build/outputs/apk/release/app-release.apk
-            NAME=MyPlayer-v1.1.30-signed.apk
+            NAME=MyPlayer-v1.1.31-signed.apk
           else
             SRC=app/build/outputs/apk/debug/app-debug.apk
-            NAME=MyPlayer-v1.1.30-debug-signed.apk
+            NAME=MyPlayer-v1.1.31-debug-signed.apk
           fi
           test -s "$SRC"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$SRC"
@@ -219,9 +219,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          TAG="v1.1.30"
+          TAG="v1.1.31"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v1.1.30 · Google setup guide and sign-in diagnostics
+          # My Player v1.1.31 · reliable Google sign-in and backup queue
+
+          Fixed the first Google sign-in being reported as cancelled (16):
+          opening the 雲端 tab and tapping 連結 Google could open two sign-in
+          sheets, and Google cancels the first. Only one sheet opens now, and
+          every waiting action (list, backup, download) runs after it.
+
+          Fixed files staying in the backup queue ("待備份") when a backup was
+          requested while another was running: the background job now keeps
+          going until the queue is empty. Downloads work the same way. Each
+          round is written to the debug log.
+
+          ## v1.1.30 · Google setup guide and sign-in diagnostics
 
           Settings has a new "Google 雲端設定教學": a step-by-step guide for
           creating the Google Cloud OAuth client, with direct links to each
@@ -413,9 +425,9 @@ jobs:
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.apk --clobber
-            gh release edit "$TAG" --title "My Player v1.1.30 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+            gh release edit "$TAG" --title "My Player v1.1.31 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
           else
-            gh release create "$TAG" dist/*.apk --title "My Player v1.1.30 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+            gh release create "$TAG" dist/*.apk --title "My Player v1.1.31 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
           fi
           gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name' | while IFS= read -r old_tag; do
             if [[ -n "$old_tag" && "$old_tag" != "$TAG" ]]; then

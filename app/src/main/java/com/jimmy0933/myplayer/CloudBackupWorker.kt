@@ -104,15 +104,29 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
             return if (runAttemptCount < 3) Result.retry()
             else Result.failure(workDataOf(ERROR to (e.message ?: "無法連線 Google 雲端")))
         }
-        val keys = prefs.getStringSet(QUEUE, emptySet()).orEmpty()
-        val items = MediaLibrary.load(context).filter { it.key in keys }
-        // Items deleted locally since they were queued are simply dropped.
-        prefs.edit().putStringSet(QUEUE, items.map { it.key }.toSet()).apply()
         val folderCache = mutableMapOf<String, String>()
         var done = 0
         var skipped = 0
         var failed = 0
         var lastError = ""
+        val attempted = mutableSetOf<String>()
+        var total = 0
+        // Keep going while items are added during the run (a second backup
+        // request while this one is running only adds to the queue).
+        while (!isStopped) {
+        val keys = prefs.getStringSet(QUEUE, emptySet()).orEmpty() - attempted
+        if (keys.isEmpty()) break
+        val items = MediaLibrary.load(context).filter { it.key in keys }
+        val missing = keys - items.map { it.key }.toSet()
+        if (missing.isNotEmpty()) {
+            // Deleted or moved locally since queued: drop them.
+            AppLog.w(javaClass.simpleName, "佇列中 ${missing.size} 個本機已找不到，移除")
+            prefs.edit().putStringSet(QUEUE,
+                prefs.getStringSet(QUEUE, emptySet()).orEmpty() - missing).apply()
+        }
+        attempted += keys
+        total += items.size
+        AppLog.i(javaClass.simpleName, "本輪 ${items.size} 個：" + items.joinToString { it.name }.take(400))
         for ((index, item) in items.withIndex()) {
             if (isStopped) break
             if (!CloudDrive.alreadyBackedUp(item, cloud)) {
@@ -142,9 +156,11 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
             val remaining = prefs.getStringSet(QUEUE, emptySet()).orEmpty() - item.key
             prefs.edit().putStringSet(QUEUE, remaining).apply()
         }
+        }
         val output = workDataOf(DONE to done, SKIPPED to skipped, FAILED to failed,
-            TOTAL to items.size, ERROR to lastError)
-        AppLog.i(javaClass.simpleName, "結束：成功 $done，略過 $skipped，失敗 $failed / ${items.size}")
+            TOTAL to total, ERROR to lastError)
+        AppLog.i(javaClass.simpleName, "結束：成功 $done，略過 $skipped，失敗 $failed / $total，" +
+            "佇列剩 ${pending(context)}")
         return if (failed > 0) Result.failure(output) else Result.success(output)
     }
 }
