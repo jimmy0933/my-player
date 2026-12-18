@@ -92,7 +92,7 @@ fun CloudSetupGuideDialog(onDismiss: () -> Unit) {
 
                     Step(4, "把自己加成測試使用者（很重要）",
                         "Google Auth Platform →「目標對象」→ 發布狀態維持「測試中」→ 下方「測試使用者」按「新增使用者」→ 填你要在手機上登入的 Gmail → 儲存。\n" +
-                            "沒加的話，登入時會被擋下或直接被取消。")
+                            "沒加的話，登入時會被擋下或直接被取消。若之後照第 8 步發布成正式版，就不用再加測試使用者。")
                     LinkButton("開啟「目標對象」") { open("https://console.cloud.google.com/auth/audience") }
 
                     Step(5, "加入 Drive 權限範圍",
@@ -109,12 +109,21 @@ fun CloudSetupGuideDialog(onDismiss: () -> Unit) {
                     LinkButton("開啟「用戶端」") { open("https://console.cloud.google.com/auth/clients") }
 
                     Step(7, "回到 My Player 登入",
-                        "設定生效通常要 5 分鐘，偶爾要更久。之後到「雲端」分頁按「連結 Google」，選帳號 → 會看到「Google 尚未驗證這個應用程式」→ 按「繼續」→ 允許存取。")
+                        "設定生效通常要 5 分鐘，偶爾要更久。之後到「雲端」分頁按「連結 Google」，選帳號 → 會看到「Google 尚未驗證這個應用程式」→ 按「繼續」→ 允許存取。\n" +
+                            "要用多個帳號備份，到「設定 → 雲端帳號管理」按「新增 Google 帳號」。")
+
+                    Step(8, "發布成正式版（建議）",
+                        "確認登入與備份都正常後：Google Auth Platform →「目標對象」→ 發布狀態「測試中」下方按「發布應用程式」→ 確認。\n" +
+                            "• 好處：任何 Google 帳號都能直接新增，不用再一個個加測試使用者；授權也不會每 7 天過期。\n" +
+                            "• 本 App 只用 drive.file（只能存取 App 自己上傳的檔案），屬於 Google 的非敏感權限，一般不需要送審。\n" +
+                            "• 登入時仍可能看到「Google 尚未驗證這個應用程式」，按「繼續」即可。\n" +
+                            "• 已連結的帳號不受影響，App 不用重裝。")
+                    LinkButton("開啟「目標對象」") { open("https://console.cloud.google.com/auth/audience") }
 
                     Section("還是不行？")
                     Body("• 出現錯誤代碼 10：套件名稱或 SHA-1 填錯，或用戶端還沒生效。\n" +
                         "• 一按就顯示「已取消」：多半是第 4 步沒把帳號加成測試使用者，或第 6 步還沒建立。\n" +
-                        "• 測試中狀態的授權約 7 天會過期，屆時再按一次「連結 Google」即可。\n" +
+                        "• 測試中狀態的授權約 7 天會過期，屆時到「雲端帳號管理」按「重新連結」，或照第 8 步發布成正式版。\n" +
                         "• 仍失敗時，到設定按「複製除錯紀錄」貼給開發者。")
                     Spacer(Modifier.height(24.dp))
                 }
