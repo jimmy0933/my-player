@@ -64,3 +64,19 @@ object FolderNavigation {
         }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
     }
 }
+
+/** Remembers the last video played in each folder (local and cloud kept apart). */
+object FolderMemory {
+    private const val PREFIX = "folder_last_video:"
+
+    /** Preference key for [folder]; cloud folders use their own keys. */
+    fun key(folder: String, cloud: Boolean): String =
+        PREFIX + (if (cloud) "cloud:" else "local:") + FolderNavigation.normalize(folder)
+
+    /** Grid position of [lastKey] among the folder's items, or null if it is not shown. */
+    fun gridIndex(lastKey: String?, mediaKeys: List<String>, folderRows: Int): Int? {
+        if (lastKey == null) return null
+        val index = mediaKeys.indexOf(lastKey)
+        return if (index < 0) null else index + folderRows
+    }
+}

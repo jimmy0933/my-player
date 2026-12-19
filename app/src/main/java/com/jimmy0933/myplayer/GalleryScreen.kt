@@ -150,10 +150,14 @@ fun GalleryScreen(
         if (isLandscape) 5 else 3
     }
     val gridState = rememberLazyGridState()
+    // In a folder, the glow marks the video last played in that folder.
+    val highlightKey = if (folderMode)
+        prefs.getString(FolderMemory.key(shownFolder, cloudMode), null) ?: lastPlayedVideoKey
+        else lastPlayedVideoKey
     // Save the browsing context alongside the exact first visible item/offset.
     // GalleryScreen is temporarily disposed while the fullscreen player is shown.
-    val scrollContext = remember(browserMode, typeFilter, folder, sort, listMode, search) {
-        listOf(browserMode, typeFilter, folder, sort, listMode.toString(), search)
+    val scrollContext = remember(browserMode, typeFilter, folder, cloudFolder, sort, listMode, search) {
+        listOf(browserMode, typeFilter, folder, cloudFolder, sort, listMode.toString(), search)
             .joinToString("|")
     }
     var restoredScrollContext by remember { mutableStateOf<String?>(null) }
@@ -172,7 +176,15 @@ fun GalleryScreen(
             val savedHere = prefs.getString("gallery_scroll_key", null) == scrollContext
             val savedIndex = if (savedHere) prefs.getInt("gallery_scroll_index", 0) else 0
             val savedOffset = if (savedHere) prefs.getInt("gallery_scroll_offset", 0) else 0
-            if (itemCount > 0) {
+            // Entering a folder: jump to the video last played in it (one row of
+            // context above it), unless returning from the viewer does that already.
+            val folderVideoIndex = if (folderMode && focusOnReturnKey == null) FolderMemory.gridIndex(
+                prefs.getString(FolderMemory.key(shownFolder, cloudMode), null),
+                visibleMedia.map { it.key }, childFolders.size) else null
+            if (itemCount > 0 && folderVideoIndex != null) {
+                snapshotFlow { gridState.layoutInfo.totalItemsCount }.first { it > 0 }
+                gridState.scrollToItem((folderVideoIndex - gridColumns).coerceIn(0, itemCount - 1))
+            } else if (itemCount > 0) {
                 // Avoid clamping back to zero before the initial LazyGrid layout.
                 snapshotFlow { gridState.layoutInfo.totalItemsCount }.first { it > 0 }
                 gridState.scrollToItem(savedIndex.coerceIn(0, itemCount - 1),
@@ -652,7 +664,7 @@ fun GalleryScreen(
                                     favorite = entry.key in favorites,
                                     hasBeenPlayed = entry.key in playedVideos,
                                     isLastPlayed = PlayerMath.isLastPlayedVideo(
-                                        entry.key, entry.isVideo, lastPlayedVideoKey
+                                        entry.key, entry.isVideo, highlightKey
                                     ),
                                     onClick = {
                                         if (selectionMode) onSelect(entry) else {
@@ -689,7 +701,7 @@ fun GalleryScreen(
                                     favorite = entry.key in favorites,
                                     hasBeenPlayed = entry.key in playedVideos,
                                     isLastPlayed = PlayerMath.isLastPlayedVideo(
-                                        entry.key, entry.isVideo, lastPlayedVideoKey
+                                        entry.key, entry.isVideo, highlightKey
                                     ),
                                     onClick = {
                                         if (selectionMode) onSelect(entry) else {

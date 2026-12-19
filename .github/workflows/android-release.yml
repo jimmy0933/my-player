@@ -225,7 +225,13 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · faster cloud swiping and photos
+          # My Player v$VERSION · each folder remembers its last video
+
+          - Every folder (local and cloud) remembers the video last played in
+            it. Entering the folder again scrolls straight to that video, and
+            it carries the last-played glow there.
+
+          ## v1.1.46 · faster cloud swiping and photos
 
           - While you watch a cloud item, the next and previous ones are loaded
             ahead (the start and end of videos, whole photos), so swiping to

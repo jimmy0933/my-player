@@ -701,6 +701,10 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                             lastPlayedVideoKey = displayed.key
                             prefs.edit().putString("last_played_video_key", displayed.key).apply()
                         }
+                        // Remember it as this folder's last video, for re-entering the folder.
+                        prefs.edit().putString(
+                            FolderMemory.key(displayed.relativePath, CloudDrive.isCloud(displayed)),
+                            displayed.key).apply()
                         if (displayed.key !in playedVideos) {
                             val updated = playedVideos + displayed.key
                             playedVideos = updated
