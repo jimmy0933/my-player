@@ -225,7 +225,16 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · precise cloud seeking
+          # My Player v$VERSION · steadier cloud transfers and streaming
+
+          - Cloud downloads resume from where the connection dropped instead of
+            failing the file, and renew an expired token on their own.
+          - Long uploads renew a token Google rejected mid-file and continue.
+          - Cloud video streaming retries failed reads several times, and after
+            a network error reconnects at the same position (up to 3 times).
+          - The cloud tab reads all accounts at the same time, so it opens faster.
+
+          ## v1.1.48 · precise cloud seeking
 
           - The timeline no longer jumps back and forth while dragging: it
             follows your finger until you let go.

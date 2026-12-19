@@ -81,21 +81,41 @@ fun ViewerScreen(
         if (media.isVideo) CloudDrive.newPlayer(context, media) else null
     }
     DisposableEffect(player, media.key) {
+        // Pending reconnect after a network error; cancelled with the player.
+        var recoverJob: Job? = null
         player?.apply {
             setMediaItem(MediaItem.fromUri(media.uri))
             val positionToResume = PlayerMath.resumePosition(resumePositionMs, media.durationMs)
             if (positionToResume > 0L) seekTo(positionToResume)
             addListener(object : Player.Listener {
+                var recoveries = 0
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                     AppLog.e("Player", "播放失敗：${media.name}（${media.mime}, " +
                         "${if (CloudDrive.isCloud(media)) "雲端" else media.uri.scheme}）" +
                         " code=${error.errorCodeName}", error)
+                    // Network trouble while streaming a Drive video (codes 2000-2999):
+                    // reconnect from the same position instead of stopping for good.
+                    if (CloudDrive.isCloud(media) && error.errorCode in 2000..2999 && recoveries < 3) {
+                        recoveries++
+                        val player = this@apply
+                        recoverJob?.cancel()
+                        recoverJob = scope.launch {
+                            delay(1_500L * recoveries)
+                            AppLog.i("Player", "重新連線播放（第 $recoveries 次）：${media.name}")
+                            player.prepare()
+                            player.playWhenReady = true
+                        }
+                    }
+                }
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (isPlaying) recoveries = 0
                 }
             })
             prepare()
             playWhenReady = true
         }
         onDispose {
+            recoverJob?.cancel()
             if (player != null && player.playbackState != Player.STATE_IDLE) {
                 val durationMs = player.duration.takeIf { it > 0L } ?: media.durationMs
                 val savedPosition = if (player.playbackState == Player.STATE_ENDED) 0L

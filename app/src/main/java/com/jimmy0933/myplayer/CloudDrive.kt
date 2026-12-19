@@ -105,6 +105,11 @@ object CloudDrive {
     fun cachedToken(account: String? = null): String? =
         (if (account != null) tokens[account] else tokens.values.firstOrNull())?.first
 
+    /** Drops a token Drive rejected, so the next request asks Google for a new one. */
+    fun forgetToken(value: String) {
+        if (value.isNotEmpty()) tokens.entries.removeIf { it.value.first == value }
+    }
+
     private fun remember(account: String, result: AuthorizationResult): String {
         val value = result.accessToken ?: throw IOException("Google 沒有回傳存取權杖")
         tokens[account] = value to System.currentTimeMillis()
@@ -179,15 +184,30 @@ object CloudDrive {
         val items = mutableListOf<LocalMedia>()
         val needAuth = mutableListOf<CloudAuthRequired>()
         val errors = mutableListOf<String>()
-        for (account in accounts(context)) {
-            try {
-                items += authed(context, account) { list(it, account) }
-            } catch (e: CloudAuthRequired) {
-                needAuth += e
-            } catch (e: Exception) {
-                AppLog.e("Cloud", "讀取帳號 $account 失敗", e)
-                errors += "$account：${e.message}"
+        val accounts = accounts(context)
+        if (accounts.isEmpty()) return Listing(emptyList(), emptyList(), emptyList())
+        // Accounts are read at the same time: the cloud tab waits for the
+        // slowest account instead of all of them one after another.
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(accounts.size.coerceAtMost(5))
+        try {
+            val jobs = accounts.map { account ->
+                account to pool.submit<List<LocalMedia>> { authed(context, account) { list(it, account) } }
             }
+            for ((account, job) in jobs) {
+                try {
+                    items += job.get()
+                } catch (wrapped: java.util.concurrent.ExecutionException) {
+                    when (val e = wrapped.cause ?: wrapped) {
+                        is CloudAuthRequired -> needAuth += e
+                        else -> {
+                            AppLog.e("Cloud", "讀取帳號 $account 失敗", e)
+                            errors += "$account：${e.message}"
+                        }
+                    }
+                }
+            }
+        } finally {
+            pool.shutdown()
         }
         return Listing(items.sortedByDescending { it.dateAdded }, needAuth, errors)
     }
@@ -434,8 +454,10 @@ object CloudDrive {
                 }
                 if (filled == 0) throw IOException("檔案在上傳中變短了")
                 val end = sent + filled - 1
+                var usedToken = ""
                 val received: Long = try {
-                    val put = open(session, "PUT", tokenProvider())
+                    usedToken = tokenProvider()
+                    val put = open(session, "PUT", usedToken)
                     try {
                         put.doOutput = true
                         put.setFixedLengthStreamingMode(filled)
@@ -452,7 +474,11 @@ object CloudDrive {
                         put.disconnect()
                     }
                 } catch (e: IOException) {
-                    if (e is DriveHttpException || ++failures > UPLOAD_RETRIES) throw e
+                    val expired = e is DriveHttpException && e.code == 401
+                    if ((e is DriveHttpException && !expired) || ++failures > UPLOAD_RETRIES) throw e
+                    // Token rejected mid-upload (long videos outlive tokens): forget
+                    // it so the next tokenProvider() call fetches a new one.
+                    if (expired) forgetToken(usedToken)
                     AppLog.w("CloudDrive", "${media.name} 上傳中斷（${e.javaClass.simpleName}），第 $failures 次重試")
                     Thread.sleep(2_000L * failures)
                     uploadStatus(session, total, tokenProvider())
@@ -534,27 +560,8 @@ object CloudDrive {
         }
         val target = resolver.insert(collection, values) ?: throw IOException("無法建立本機檔案")
         try {
-            val connection = open(media.uri.toString(), "GET", token)
-            try {
-                if (connection.responseCode !in 200..299) connection.readBody()
-                val total = media.size.takeIf { it > 0 } ?: connection.contentLengthLong
-                connection.inputStream.use { input ->
-                    (resolver.openOutputStream(target, "w") ?: throw IOException("無法寫入本機檔案"))
-                        .use { output ->
-                            val buffer = ByteArray(256 * 1024)
-                            var received = 0L
-                            while (true) {
-                                val read = input.read(buffer)
-                                if (read < 0) break
-                                output.write(buffer, 0, read)
-                                received += read
-                                onProgress(received, total)
-                            }
-                            if (total > 0 && received < total) throw IOException("下載中斷")
-                        }
-                }
-            } finally {
-                connection.disconnect()
+            (resolver.openOutputStream(target, "w") ?: throw IOException("無法寫入本機檔案")).use { output ->
+                copyFromDrive(context, media, token, output, onProgress)
             }
             resolver.update(target, android.content.ContentValues().apply {
                 put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
@@ -575,14 +582,42 @@ object CloudDrive {
         if (!dir.isDirectory && !dir.mkdirs()) throw IOException("無法建立資料夾 $folder")
         val file = MediaOperations.freeName(dir, media.name)
         try {
-            val connection = open(media.uri.toString(), "GET", token)
+            file.outputStream().use { output -> copyFromDrive(context, media, token, output, onProgress) }
+        } catch (e: Exception) {
+            file.delete()
+            throw e
+        }
+        android.media.MediaScannerConnection.scanFile(context, arrayOf(file.path), null, null)
+        return Uri.fromFile(file)
+    }
+
+    private const val DOWNLOAD_RETRIES = 5
+
+    /**
+     * Streams a Drive file into [output]. A dropped connection does not restart
+     * the file: it reconnects and asks only for the missing bytes (HTTP Range).
+     * A rejected token (401) is replaced and the request retried.
+     */
+    private fun copyFromDrive(
+        context: Context, media: LocalMedia, firstToken: String,
+        output: java.io.OutputStream, onProgress: (Long, Long) -> Unit
+    ) {
+        var token = firstToken
+        var received = 0L
+        var total = media.size
+        var failures = 0
+        val buffer = ByteArray(256 * 1024)
+        while (true) {
             try {
-                if (connection.responseCode !in 200..299) connection.readBody()
-                val total = media.size.takeIf { it > 0 } ?: connection.contentLengthLong
-                connection.inputStream.use { input ->
-                    file.outputStream().use { output ->
-                        val buffer = ByteArray(256 * 1024)
-                        var received = 0L
+                val connection = open(media.uri.toString(), "GET", token)
+                try {
+                    if (received > 0) connection.setRequestProperty("Range", "bytes=$received-")
+                    val code = connection.responseCode
+                    if (code !in 200..299) connection.readBody()
+                    if (received > 0 && code != 206) throw IOException("雲端不支援續傳（$code）")
+                    if (total <= 0) total = connection.contentLengthLong.takeIf { it > 0 }
+                        ?.plus(received) ?: 0L
+                    connection.inputStream.use { input ->
                         while (true) {
                             val read = input.read(buffer)
                             if (read < 0) break
@@ -590,18 +625,26 @@ object CloudDrive {
                             received += read
                             onProgress(received, total)
                         }
-                        if (total > 0 && received < total) throw IOException("下載中斷")
                     }
+                } finally {
+                    connection.disconnect()
                 }
-            } finally {
-                connection.disconnect()
+                if (total > 0 && received < total) throw IOException("下載中斷（$received/$total）")
+                return
+            } catch (e: IOException) {
+                if (e is java.io.InterruptedIOException && e.message == "已取消") throw e
+                val expired = e is DriveHttpException && e.code == 401
+                if ((e is DriveHttpException && !expired) || ++failures > DOWNLOAD_RETRIES) throw e
+                AppLog.w("CloudDrive", "${media.name} 下載中斷（${e.message}），從 $received 繼續，第 $failures 次")
+                if (expired) {
+                    forgetToken(token)
+                    token = tokenFor(context, media)
+                } else {
+                    Thread.sleep(2_000L * failures)
+                    token = runCatching { tokenFor(context, media) }.getOrDefault(token)
+                }
             }
-        } catch (e: Exception) {
-            file.delete()
-            throw e
         }
-        android.media.MediaScannerConnection.scanFile(context, arrayOf(file.path), null, null)
-        return Uri.fromFile(file)
     }
 
     /** On-disk cache for streamed Drive videos (LRU, shared by all players). */
@@ -684,7 +727,10 @@ object CloudDrive {
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         return ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(cached))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(cached)
+                // Retry a failed network read several times before reporting an error.
+                .setLoadErrorHandlingPolicy(
+                    androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(8)))
             .setLoadControl(loadControl)
             .build()
     }
