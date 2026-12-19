@@ -194,13 +194,15 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
+          VERSION="$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts | head -n 1)"
+          test -n "$VERSION"
           MODE="${{ steps.signing.outputs.mode }}"
           if [[ "$MODE" == "release" ]]; then
             SRC=app/build/outputs/apk/release/app-release.apk
-            NAME=MyPlayer-v1.1.42-signed.apk
+            NAME=MyPlayer-v$VERSION-signed.apk
           else
             SRC=app/build/outputs/apk/debug/app-debug.apk
-            NAME=MyPlayer-v1.1.42-debug-signed.apk
+            NAME=MyPlayer-v$VERSION-debug-signed.apk
           fi
           test -s "$SRC"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$SRC"
@@ -211,7 +213,7 @@ jobs:
           { echo "### Signing certificate (for Google Cloud OAuth client)"; echo '```'; grep -E 'SHA-1|SHA-256' "$RUNNER_TEMP/certs.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           echo "apk=dist/$NAME" >> "$GITHUB_OUTPUT"
 
-      - name: Publish newest release, remove all previous releases
+      - name: Publish release
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -219,7 +221,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          TAG="v1.1.42"
+          VERSION="$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts | head -n 1)"
+          test -n "$VERSION"
+          TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
           # My Player v1.1.42 · setup guide removed
 
@@ -528,17 +532,16 @@ jobs:
           if [[ "$SIGN_MODE" != "release" ]]; then
             printf '\n**Warning:** This APK uses the GitHub Actions debug signing key. It will not update older installs signed with another key. Set KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD Secrets in this repository for stable release signing.\n' >> "$RUNNER_TEMP/release-notes.md"
           fi
+          # Debug-signed builds cannot update a properly signed install, so they
+          # are published as pre-releases and never become "latest". Older
+          # releases and tags are kept so a bad build can be rolled back.
+          if [[ "$SIGN_MODE" == "release" ]]; then CHANNEL="--latest"; else CHANNEL="--prerelease --latest=false"; fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.apk --clobber
-            gh release edit "$TAG" --title "My Player v1.1.42 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+            gh release edit "$TAG" --title "My Player $TAG · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" $CHANNEL
           else
-            gh release create "$TAG" dist/*.apk --title "My Player v1.1.42 · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+            gh release create "$TAG" dist/*.apk --title "My Player $TAG · rebuilt" --notes-file "$RUNNER_TEMP/release-notes.md" $CHANNEL
           fi
-          gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name' | while IFS= read -r old_tag; do
-            if [[ -n "$old_tag" && "$old_tag" != "$TAG" ]]; then
-              gh release delete "$old_tag" --yes --cleanup-tag
-            fi
-          done
           echo "Published newest: $TAG ($SIGN_MODE)"
 
       - name: Build summary

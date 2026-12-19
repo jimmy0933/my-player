@@ -34,9 +34,6 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
         /** Minimum time between progress updates (notification + WorkManager). */
         const val PROGRESS_INTERVAL_MS = 500L
 
-        private fun prefs(context: Context) =
-            context.getSharedPreferences("my_player_preferences", Context.MODE_PRIVATE)
-
         private fun encode(media: LocalMedia): String = JSONObject()
             .put("uri", media.uri.toString()).put("name", media.name).put("mime", media.mime)
             .put("size", media.size).put("path", media.relativePath)
@@ -58,20 +55,18 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
         }.getOrNull()
 
         fun cancel(context: Context) {
-            prefs(context).edit().remove(QUEUE).apply()
+            QueueStore.clear(context, QUEUE)
             WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
         }
 
         fun enqueue(context: Context, items: List<LocalMedia>) {
-            val prefs = prefs(context)
-            val queue = prefs.getStringSet(QUEUE, emptySet()).orEmpty() + items.map(::encode)
-            prefs.edit().putStringSet(QUEUE, queue).apply()
+            QueueStore.add(context, QUEUE, items.map(::encode))
             val request = OneTimeWorkRequestBuilder<CloudRestoreWorker>()
                 .setConstraints(Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .build()
             WorkManager.getInstance(context)
-                .enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.KEEP, request)
+                .enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
         }
     }
 
@@ -102,7 +97,6 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
 
     override suspend fun doWork(): Result {
         val context = applicationContext
-        val prefs = prefs(context)
         AppLog.init(context)
         AppLog.i(javaClass.simpleName, "開始（第 ${runAttemptCount + 1} 次）")
         runCatching { setForeground(notification("準備中…", -1)) }
@@ -115,12 +109,11 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
         var total = 0
         // Also picks up downloads requested while this run was in progress.
         while (!isStopped) {
-        val queued = prefs.getStringSet(QUEUE, emptySet()).orEmpty() - attempted
+        val queued = QueueStore.read(context, QUEUE) - attempted
         if (queued.isEmpty()) break
         attempted += queued
         val bad = queued.filter { decode(it) == null }
-        if (bad.isNotEmpty()) prefs.edit().putStringSet(QUEUE,
-            prefs.getStringSet(QUEUE, emptySet()).orEmpty() - bad.toSet()).apply()
+        if (bad.isNotEmpty()) QueueStore.remove(context, QUEUE, bad)
         val items = queued.mapNotNull { raw -> decode(raw)?.let { raw to it } }
         total += items.size
         val local = MediaLibrary.load(context)
@@ -169,8 +162,7 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
                     continue
                 }
             }
-            val remaining = prefs.getStringSet(QUEUE, emptySet()).orEmpty() - raw
-            prefs.edit().putStringSet(QUEUE, remaining).apply()
+            QueueStore.remove(context, QUEUE, listOf(raw))
         }
         }
         val output = workDataOf(

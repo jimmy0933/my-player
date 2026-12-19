@@ -37,26 +37,21 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
         const val SKIPPED = "skipped"
         const val ERROR = "error"
 
-        private fun prefs(context: Context) =
-            context.getSharedPreferences("my_player_preferences", Context.MODE_PRIVATE)
-
         /** Adds items to the queue and starts (or continues) the upload. */
         fun enqueue(context: Context, items: List<LocalMedia>) {
-            val prefs = prefs(context)
-            val queue = prefs.getStringSet(QUEUE, emptySet()).orEmpty() + items.map { it.key }
-            prefs.edit().putStringSet(QUEUE, queue).apply()
+            QueueStore.add(context, QUEUE, items.map { it.key })
             val request = OneTimeWorkRequestBuilder<CloudBackupWorker>()
                 .setConstraints(Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .build()
             WorkManager.getInstance(context)
-                .enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.KEEP, request)
+                .enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
         }
 
-        fun pending(context: Context): Int = prefs(context).getStringSet(QUEUE, emptySet())!!.size
+        fun pending(context: Context): Int = QueueStore.read(context, QUEUE).size
 
         fun cancel(context: Context) {
-            prefs(context).edit().remove(QUEUE).apply()
+            QueueStore.clear(context, QUEUE)
             WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
         }
     }
@@ -88,7 +83,6 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
 
     override suspend fun doWork(): Result {
         val context = applicationContext
-        val prefs = prefs(context)
         AppLog.init(context)
         AppLog.i(javaClass.simpleName, "開始（第 ${runAttemptCount + 1} 次）")
         runCatching { setForeground(notification("準備中…", -1)) }
@@ -130,15 +124,14 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
         // Keep going while items are added during the run (a second backup
         // request while this one is running only adds to the queue).
         while (!isStopped) {
-        val keys = prefs.getStringSet(QUEUE, emptySet()).orEmpty() - attempted
+        val keys = QueueStore.read(context, QUEUE) - attempted
         if (keys.isEmpty()) break
         val items = MediaLibrary.load(context).filter { it.key in keys }
         val missing = keys - items.map { it.key }.toSet()
         if (missing.isNotEmpty()) {
             // Deleted or moved locally since queued: drop them.
             AppLog.w(javaClass.simpleName, "佇列中 ${missing.size} 個本機已找不到，移除")
-            prefs.edit().putStringSet(QUEUE,
-                prefs.getStringSet(QUEUE, emptySet()).orEmpty() - missing).apply()
+            QueueStore.remove(context, QUEUE, missing)
         }
         attempted += keys
         total += items.size
@@ -187,8 +180,7 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
                     continue
                 }
             } else skipped++
-            val remaining = prefs.getStringSet(QUEUE, emptySet()).orEmpty() - item.key
-            prefs.edit().putStringSet(QUEUE, remaining).apply()
+            QueueStore.remove(context, QUEUE, listOf(item.key))
         }
         }
         val output = workDataOf(DONE to done, SKIPPED to skipped, FAILED to failed,
