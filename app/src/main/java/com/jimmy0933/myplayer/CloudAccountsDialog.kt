@@ -24,6 +24,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 
+private const val FULL_BELOW_BYTES = 100L * 1024 * 1024
+
 /** What the accounts screen knows about one account's Drive space. */
 data class AccountStatus(
     val loading: Boolean = true,
@@ -34,7 +36,8 @@ data class AccountStatus(
     val error: String? = null
 ) {
     val ready: Boolean get() = !loading && !needsAuth && error == null
-    val full: Boolean get() = ready && limit != null && usable == 0L
+    /** Under 100 MB of usable space is treated as full: too little for a typical video. */
+    val full: Boolean get() = ready && limit != null && usable < FULL_BELOW_BYTES
     val fraction: Float get() =
         if (limit == null || limit <= 0L) 0f else (usage.toFloat() / limit).coerceIn(0f, 1f)
 }
