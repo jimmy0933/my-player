@@ -98,10 +98,12 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
         var networkTrouble = false
         for (account in accounts) {
             try {
-                val token = CloudDrive.tokenBlocking(context, account)
-                val quota = CloudDrive.quota(token, account)
-                slots += Slot(account, CloudDrive.folderId(token), quota.usable)
-                cloud += CloudDrive.list(token, account)
+                val (quota, root, listed) = CloudDrive.authed(context, account) { token ->
+                    Triple(CloudDrive.quota(token, account), CloudDrive.folderId(token),
+                        CloudDrive.list(token, account))
+                }
+                slots += Slot(account, root, quota.usable)
+                cloud += listed
                 AppLog.i(javaClass.simpleName, "帳號 #${accounts.indexOf(account) + 1} 可用 " +
                     "${if (quota.limit == null) "無上限" else readableSize(quota.usable)}")
             } catch (e: CloudAuthRequired) {

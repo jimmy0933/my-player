@@ -378,7 +378,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             accounts.forEach { email ->
                 val status = withContext(Dispatchers.IO) {
                     try {
-                        val quota = CloudDrive.quota(CloudDrive.tokenBlocking(context, email), email)
+                        val quota = CloudDrive.authed(context, email) { CloudDrive.quota(it, email) }
                         AccountStatus(loading = false, usage = quota.usage, limit = quota.limit,
                             usable = quota.usable)
                     } catch (e: CloudAuthRequired) {

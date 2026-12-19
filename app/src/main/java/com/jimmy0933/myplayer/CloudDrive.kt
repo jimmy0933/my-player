@@ -140,6 +140,20 @@ object CloudDrive {
         return remember(account, result)
     }
 
+    /**
+     * Runs [block] with a token for [account]. Drive answers 401 when the token
+     * we still consider fresh was revoked or expired early; drop it, ask Google
+     * for a new one and try once more before giving up.
+     */
+    fun <T> authed(context: Context, account: String, block: (String) -> T): T = try {
+        block(tokenBlocking(context, account))
+    } catch (e: DriveHttpException) {
+        if (e.code != 401) throw e
+        AppLog.w("Cloud", "權杖被 Drive 拒絕（401），重新取得後再試一次")
+        tokens.remove(account)
+        block(tokenBlocking(context, account, forceRefresh = true))
+    }
+
     /** Token for the account a backup lives in (old backups: the first account). */
     fun tokenFor(context: Context, media: LocalMedia): String =
         tokenBlocking(context, media.cloudAccount ?: accounts(context).firstOrNull()
@@ -167,7 +181,7 @@ object CloudDrive {
         val errors = mutableListOf<String>()
         for (account in accounts(context)) {
             try {
-                items += list(tokenBlocking(context, account), account)
+                items += authed(context, account) { list(it, account) }
             } catch (e: CloudAuthRequired) {
                 needAuth += e
             } catch (e: Exception) {
