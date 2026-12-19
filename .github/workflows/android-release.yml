@@ -225,7 +225,16 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · account full label
+          # My Player v$VERSION · smoother cloud playback
+
+          - Cloud videos keep what was already streamed in a 1 GB disk cache,
+            so seeking back or replaying does not download again.
+          - Larger read-ahead buffer for Drive streaming, and playback starts
+            after 1.5 s of buffered video.
+          - Seeking in cloud videos jumps to the nearest keyframe, and dragging
+            the timeline or swiping sends at most one seek every 300 ms.
+
+          ## v1.1.44 · account full label
 
           - Accounts with under 100 MB of usable space are shown as full, so the
             "in use" label moves to the account that backups will really use.

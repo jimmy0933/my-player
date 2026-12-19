@@ -604,20 +604,59 @@ object CloudDrive {
         return Uri.fromFile(file)
     }
 
-    /** ExoPlayer that sends a fresh Google token with every Drive request. */
+    /** On-disk cache for streamed Drive videos (LRU, shared by all players). */
+    @Volatile private var videoCache: androidx.media3.datasource.cache.SimpleCache? = null
+    private const val VIDEO_CACHE_BYTES = 1024L * 1024 * 1024
+
+    @OptIn(UnstableApi::class)
+    private fun videoCache(context: Context): androidx.media3.datasource.cache.SimpleCache =
+        videoCache ?: synchronized(this) {
+            videoCache ?: androidx.media3.datasource.cache.SimpleCache(
+                java.io.File(context.applicationContext.cacheDir, "cloud_video"),
+                androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor(VIDEO_CACHE_BYTES),
+                androidx.media3.database.StandaloneDatabaseProvider(context.applicationContext)
+            ).also { videoCache = it }
+        }
+
+    /**
+     * ExoPlayer for Drive streaming: sends a Google token with every request,
+     * keeps watched parts in a disk cache (seeking back or replaying needs no
+     * download), buffers further ahead than the default, and seeks to the
+     * nearest keyframe so each seek needs less data before playing again.
+     */
     @OptIn(UnstableApi::class)
     fun newPlayer(context: Context, media: LocalMedia): ExoPlayer {
         if (!isCloud(media)) return ExoPlayer.Builder(context).build()
-        val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
+        val http = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(20_000)
         val authorized = ResolvingDataSource.Factory(http) { spec ->
+            // tokenFor returns the remembered token without a Play services call
+            // while it is fresh, so this only waits when the token must be renewed.
             val value = runCatching { tokenFor(context, media) }.getOrNull()
                 ?: cachedToken(media.cloudAccount)
             if (value == null) spec
             else spec.withAdditionalHeaders(mapOf("Authorization" to "Bearer $value"))
         }
-        val factory = DefaultDataSource.Factory(context, authorized)
-        return ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(factory))
+        val cached = androidx.media3.datasource.cache.CacheDataSource.Factory()
+            .setCache(videoCache(context))
+            .setUpstreamDataSourceFactory(authorized)
+            // Same Drive file = same cache entry, whatever query or token is used.
+            .setCacheKeyFactory { spec -> "gdrive:" + (spec.uri.pathSegments.lastOrNull() ?: spec.uri.toString()) }
+            .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 30_000,
+                /* maxBufferMs = */ 120_000,
+                /* bufferForPlaybackMs = */ 1_500,
+                /* bufferForPlaybackAfterRebufferMs = */ 4_000)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
+        return ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(cached))
+            .setLoadControl(loadControl)
+            .build()
+            .apply { setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC) }
     }
 }

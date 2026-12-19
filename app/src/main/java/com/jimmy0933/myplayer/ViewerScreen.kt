@@ -191,10 +191,31 @@ fun ViewerScreen(
     }
     val duration = (player?.duration?.takeIf { it > 0L } ?: media.durationMs).coerceAtLeast(0L)
     val fraction = if (duration > 0L) (currentMs.toFloat() / duration).coerceIn(0f, 1f) else 0f
+    // Every seek on a Drive video opens a new network request. While dragging,
+    // seek at most every 300 ms and always finish on the last position.
+    val isCloudVideo = remember(media.key) { CloudDrive.isCloud(media) }
+    var trailingSeek by remember(media.key) { mutableStateOf<Job?>(null) }
+    var lastSeekAt by remember(media.key) { mutableLongStateOf(0L) }
+    fun seekVideo(target: Long) {
+        currentMs = target
+        val engine = player ?: return
+        if (!isCloudVideo) { engine.seekTo(target); return }
+        trailingSeek?.cancel()
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastSeekAt >= 300L) {
+            lastSeekAt = now
+            engine.seekTo(target)
+        } else {
+            trailingSeek = scope.launch {
+                delay(300L)
+                lastSeekAt = android.os.SystemClock.uptimeMillis()
+                engine.seekTo(target)
+            }
+        }
+    }
     val seekToFraction: (Float) -> Unit = { target ->
         if (duration > 0 && player != null) {
-            currentMs = (target.coerceIn(0f, 1f) * duration).toLong()
-            player.seekTo(currentMs)
+            seekVideo((target.coerceIn(0f, 1f) * duration).toLong())
             showControls()
         }
     }
@@ -271,9 +292,7 @@ fun ViewerScreen(
                                 wasSeek = true
                                 val start = origin ?: (player?.currentPosition ?: 0L)
                                 origin = start
-                                val target = PlayerMath.seek(start, dx, duration)
-                                player?.seekTo(target)
-                                currentMs = target
+                                seekVideo(PlayerMath.seek(start, dx, duration))
                                 pointer.consume()
                             } else if (zoom > 1.01f) {
                                 val deltaPan = if (media.isVideo) Offset(0f, delta.y) else delta

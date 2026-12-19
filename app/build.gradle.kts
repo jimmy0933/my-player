@@ -12,8 +12,8 @@ android {
         applicationId = "com.jimmy0933.myplayer"
         minSdk = 30
         targetSdk = 35
-        versionCode = 11044
-        versionName = "1.1.44"
+        versionCode = 11045
+        versionName = "1.1.45"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     compileOptions {
@@ -62,6 +62,8 @@ dependencies {
     implementation("io.coil-kt:coil-video:2.7.0")
     implementation("androidx.media3:media3-exoplayer:1.11.1")
     implementation("androidx.media3:media3-ui:1.11.1")
+    implementation("androidx.media3:media3-database:1.11.1")
+    implementation("androidx.media3:media3-datasource:1.11.1")
     // Google Drive backup: sign-in/consent only; Drive REST calls use plain HTTP.
     implementation("com.google.android.gms:play-services-auth:21.3.0")
     implementation("androidx.work:work-runtime-ktx:2.10.1")
