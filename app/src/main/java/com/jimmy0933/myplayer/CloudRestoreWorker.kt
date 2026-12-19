@@ -153,8 +153,12 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
                     }
                     done++
                 } catch (e: CloudAuthRequired) {
-                    return Result.failure(workDataOf(CloudBackupWorker.ERROR to
-                        "請先在 My Player 的「雲端」分頁登入 Google"))
+                    AppLog.w(javaClass.simpleName, "帳號 ${e.account} 需要重新連結，暫停下載（佇列保留）")
+                    return Result.failure(workDataOf(
+                        CloudBackupWorker.DONE to done, CloudBackupWorker.SKIPPED to skipped,
+                        CloudBackupWorker.FAILED to failed, CloudBackupWorker.TOTAL to total,
+                        CloudBackupWorker.ERROR to
+                            "需要重新連結 Google 帳號，連結後再按下載即可從中斷處繼續"))
                 } catch (e: Exception) {
                     failed++
                     AppLog.e(javaClass.simpleName, "${item.name} 失敗（${item.size} bytes, ${item.relativePath}）", e)

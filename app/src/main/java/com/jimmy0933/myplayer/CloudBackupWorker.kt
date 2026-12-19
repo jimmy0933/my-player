@@ -175,6 +175,13 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
                     if (!uploaded) throw java.io.IOException(
                         "所有雲端帳號空間都不足（每個帳號保留 1 GB），請新增帳號")
                     done++
+                } catch (e: CloudAuthRequired) {
+                    // Google wants a tap to renew access. Stop here instead of failing
+                    // every remaining file; the queue is kept and resumes after reconnecting.
+                    AppLog.w(javaClass.simpleName, "帳號 ${e.account} 需要重新連結，暫停備份（佇列保留 ${pending(context)} 個）")
+                    return Result.failure(workDataOf(DONE to done, SKIPPED to skipped,
+                        FAILED to failed, TOTAL to total,
+                        ERROR to "需要重新連結 Google 帳號，連結後再按備份即可從中斷處繼續"))
                 } catch (e: Exception) {
                     failed++
                     AppLog.e(javaClass.simpleName, "${item.name} 失敗（${item.size} bytes, ${item.relativePath}）", e)
