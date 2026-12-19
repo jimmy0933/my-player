@@ -151,10 +151,13 @@ fun ViewerScreen(
         onDispose { pendingTap?.cancel() }
     }
     var hasReportedPlayback by remember(media.key) { mutableStateOf(false) }
+    // True while the timeline is being dragged or the video swiped to seek.
+    var scrubbing by remember(media.key) { mutableStateOf(false) }
     LaunchedEffect(player, media.key) {
         var lastSavedPosition = -1L
         while (isActive && player != null) {
-            currentMs = player.currentPosition.coerceAtLeast(0L)
+            // While dragging, the bar follows the finger, not the last seek.
+            if (!scrubbing) currentMs = player.currentPosition.coerceAtLeast(0L)
             playing = player.isPlaying
             if (playing && !hasReportedPlayback) {
                 hasReportedPlayback = true
@@ -196,11 +199,25 @@ fun ViewerScreen(
     val isCloudVideo = remember(media.key) { CloudDrive.isCloud(media) }
     var trailingSeek by remember(media.key) { mutableStateOf<Job?>(null) }
     var lastSeekAt by remember(media.key) { mutableLongStateOf(0L) }
-    fun seekVideo(target: Long) {
+    /**
+     * [final] = the finger was lifted: seek exactly to [target]. While dragging a
+     * cloud video, seeks go to the nearest keyframe (little data, fast preview)
+     * and at most every 300 ms; the exact seek at the end lands where you let go.
+     */
+    fun seekVideo(target: Long, final: Boolean = false) {
         currentMs = target
         val engine = player ?: return
-        if (!isCloudVideo) { engine.seekTo(target); return }
+        if (!isCloudVideo) { engine.seekTo(target); scrubbing = !final; return }
         trailingSeek?.cancel()
+        if (final) {
+            scrubbing = false
+            engine.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)
+            lastSeekAt = android.os.SystemClock.uptimeMillis()
+            engine.seekTo(target)
+            return
+        }
+        scrubbing = true
+        engine.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
         val now = android.os.SystemClock.uptimeMillis()
         if (now - lastSeekAt >= 300L) {
             lastSeekAt = now
@@ -213,6 +230,7 @@ fun ViewerScreen(
             }
         }
     }
+    val finishSeek: () -> Unit = { if (scrubbing) seekVideo(currentMs, final = true) }
     val seekToFraction: (Float) -> Unit = { target ->
         if (duration > 0 && player != null) {
             seekVideo((target.coerceIn(0f, 1f) * duration).toLong())
@@ -301,6 +319,7 @@ fun ViewerScreen(
                         }
                     }
                 } while (event.changes.any { it.pressed })
+                if (wasSeek) finishSeek()
 
                 val tapLimit = with(density) { 10.dp.toPx() }
                 val verticalLimit = with(density) { 85.dp.toPx() }
@@ -501,6 +520,7 @@ fun ViewerScreen(
                     Timeline(
                         fraction, seekToFraction, progressScale,
                         progressOpacity, controlsVisible,
+                        onChangeFinished = finishSeek,
                         touchHeight = if (isLandscape) 80.dp else 104.dp,
                         modifier = Modifier.weight(1f)
                     )
@@ -520,7 +540,8 @@ internal fun Timeline(
     opacity: Float,
     controlsVisible: Boolean = true,
     touchHeight: Dp = 52.dp,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onChangeFinished: () -> Unit = {}
 ) {
     val thickness = PlayerMath.progressThicknessDp(size)
     val alpha = PlayerMath.progressOpacity(opacity)
@@ -532,6 +553,7 @@ internal fun Timeline(
     Slider(
         value = value.coerceIn(0f, 1f),
         onValueChange = onChange,
+        onValueChangeFinished = onChangeFinished,
         modifier = Modifier.fillMaxWidth().height(touchHeight).then(modifier),
         colors = SliderDefaults.colors(
             thumbColor = played,

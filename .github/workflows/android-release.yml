@@ -225,7 +225,15 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · each folder remembers its last video
+          # My Player v$VERSION · precise cloud seeking
+
+          - The timeline no longer jumps back and forth while dragging: it
+            follows your finger until you let go.
+          - Cloud videos preview at the nearest keyframe while dragging, then
+            seek exactly to where you let go (no more landing a few seconds off
+            in long videos).
+
+          ## v1.1.47 · each folder remembers its last video
 
           - Every folder (local and cloud) remembers the video last played in
             it. Entering the folder again scrolls straight to that video, and

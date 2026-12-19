@@ -668,8 +668,8 @@ object CloudDrive {
     /**
      * ExoPlayer for Drive streaming: sends a Google token with every request,
      * keeps watched parts in a disk cache (seeking back or replaying needs no
-     * download), buffers further ahead than the default, and seeks to the
-     * nearest keyframe so each seek needs less data before playing again.
+     * download) and buffers further ahead than the default. Seek precision is
+     * set per seek by the viewer (keyframe while dragging, exact on release).
      */
     @OptIn(UnstableApi::class)
     fun newPlayer(context: Context, media: LocalMedia): ExoPlayer {
@@ -687,6 +687,5 @@ object CloudDrive {
             .setMediaSourceFactory(DefaultMediaSourceFactory(cached))
             .setLoadControl(loadControl)
             .build()
-            .apply { setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC) }
     }
 }
