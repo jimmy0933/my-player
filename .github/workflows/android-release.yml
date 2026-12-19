@@ -225,7 +225,17 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v1.1.42 · setup guide removed
+          # My Player v$VERSION · reconnect and queue fixes
+
+          - Backup and download queues no longer lose items when the worker and
+            the UI update them at the same time.
+          - A rejected (401) Google token is renewed once automatically.
+          - When Google asks to reconnect during a transfer, the run pauses and
+            keeps its queue instead of failing every remaining file.
+          - Release workflow keeps older releases; debug-signed builds are
+            published as pre-releases.
+
+          ## v1.1.42 · setup guide removed
 
           The Google Cloud setup is done and the OAuth app is published, so
           the in-app setup guide is gone, along with its links in Settings, on
