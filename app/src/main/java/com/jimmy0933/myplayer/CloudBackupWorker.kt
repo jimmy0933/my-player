@@ -153,9 +153,21 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
                     for (slot in slots) {
                         if (slot.usable < item.size) continue
                         try {
-                            val target = CloudDrive.ensurePath(CloudDrive.tokenBlocking(context, slot.email),
-                                slot.root, item.relativePath, slot.folders)
-                            uploadTo(context, item, slot, target, index, items.size)
+                            // Network hiccups (timeouts, dropped sockets) get two more
+                            // tries; Google's own errors are handled below.
+                            var tries = 0
+                            while (true) {
+                                try {
+                                    val target = CloudDrive.ensurePath(CloudDrive.tokenBlocking(context, slot.email),
+                                        slot.root, item.relativePath, slot.folders)
+                                    uploadTo(context, item, slot, target, index, items.size)
+                                    break
+                                } catch (e: java.io.IOException) {
+                                    if (e is DriveHttpException || ++tries > 2 || isStopped) throw e
+                                    AppLog.w(javaClass.simpleName, "${item.name} 網路中斷，重新上傳（第 $tries 次）")
+                                    Thread.sleep(3_000L * tries)
+                                }
+                            }
                             slot.usable -= item.size
                             uploaded = true
                             break

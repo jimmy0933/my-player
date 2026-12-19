@@ -168,7 +168,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     var afterAccountAdded by remember { mutableStateOf<(suspend () -> Unit)?>(null) }
     var showCloudAccounts by remember { mutableStateOf(false) }
     var accountsVersion by remember { mutableIntStateOf(0) }
-    var accountQuotas by remember { mutableStateOf(mapOf<String, Pair<String, Float>>()) }
+    var accountQuotas by remember { mutableStateOf(mapOf<String, AccountStatus>()) }
 
     // Every user-facing result/error also goes into the copyable debug log.
     LaunchedEffect(notice) { AppLog.i("Notice", notice) }
@@ -375,23 +375,20 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     fun loadAccountQuotas() {
         scope.launch {
             val accounts = CloudDrive.accounts(context)
-            accountQuotas = accounts.associateWith { "讀取中…" to -1f }
+            accountQuotas = accounts.associateWith { AccountStatus() }
             accounts.forEach { email ->
-                val line = withContext(Dispatchers.IO) {
+                val status = withContext(Dispatchers.IO) {
                     try {
                         val quota = CloudDrive.quota(CloudDrive.tokenBlocking(context, email), email)
-                        if (quota.limit == null) "已用 ${readableSize(quota.usage)} · 無上限" to 0f
-                        else ("已用 ${readableSize(quota.usage)} / ${readableSize(quota.limit)}" +
-                            " · 可備份 ${readableSize(quota.usable)}" +
-                            if (quota.usable == 0L) "（已滿）" else "") to
-                            (quota.usage.toFloat() / quota.limit.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        AccountStatus(loading = false, usage = quota.usage, limit = quota.limit,
+                            usable = quota.usable)
                     } catch (e: CloudAuthRequired) {
-                        "需要重新連結" to -2f
+                        AccountStatus(loading = false, needsAuth = true)
                     } catch (e: Exception) {
-                        "讀取失敗：${e.message}" to -1f
+                        AccountStatus(loading = false, error = e.message ?: e.javaClass.simpleName)
                     }
                 }
-                accountQuotas = accountQuotas + (email to line)
+                accountQuotas = accountQuotas + (email to status)
             }
         }
     }
@@ -875,7 +872,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     if (showCloudAccounts) {
         CloudAccountsDialog(
             accounts = remember(accountsVersion, cloudAccountCount) { CloudDrive.accounts(context) },
-            quotas = accountQuotas,
+            statuses = accountQuotas,
             onAdd = { addCloudAccount { loadAccountQuotas(); loadCloud() } },
             onMove = { email, step ->
                 val list = CloudDrive.accounts(context).toMutableList()
@@ -1014,12 +1011,13 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     }
 
     if (showSettings) {
-        PlaybackSettingsDialog(
+        SettingsScreen(
             size = progressSize, opacity = progressOpacity,
             hideDelaySeconds = progressHideDelay,
             bottomOffset = progressBottomOffset,
             playButton = showPlayButton,
             canManage = Build.VERSION.SDK_INT >= 31 && MediaStore.canManageMedia(context),
+            cloudAccountCount = cloudAccountCount,
             onCopyLog = {
                 val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
                 clipboard.setPrimaryClip(android.content.ClipData.newPlainText(
@@ -1054,121 +1052,3 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     }
 }
 
-@Composable
-private fun PlaybackSettingsDialog(
-    size: Float, opacity: Float, hideDelaySeconds: Int, bottomOffset: Float, playButton: Boolean,
-    canManage: Boolean,
-    onCopyLog: () -> Unit,
-    onClearLog: () -> Unit,
-    onCloudGuide: () -> Unit,
-    onCloudAccounts: () -> Unit,
-    onDismiss: () -> Unit,
-    onSave: (Float, Float, Int, Float, Boolean) -> Unit,
-    onRequestManage: () -> Unit
-) {
-    var scale by remember(size) { mutableFloatStateOf(size) }
-    var hideDelay by remember(hideDelaySeconds) { mutableIntStateOf(hideDelaySeconds) }
-    var hideDelayMenuOpen by remember { mutableStateOf(false) }
-    // The control now moves in the intuitive direction: further right means
-    // more transparent. Persisted values remain opacity for compatibility.
-    var transparency by remember(opacity) { mutableFloatStateOf(1f - opacity) }
-    var playBtn by remember(playButton) { mutableStateOf(playButton) }
-    var offset by remember(bottomOffset) { mutableFloatStateOf(bottomOffset) }
-    var previewProgress by remember { mutableFloatStateOf(.4f) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("播放器設定") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("進度條自動隱藏")
-                Box {
-                    OutlinedButton(onClick = { hideDelayMenuOpen = true }) {
-                        Text(if (hideDelay == 0) "永不隱藏" else "${hideDelay} 秒後隱藏")
-                    }
-                    DropdownMenu(
-                        expanded = hideDelayMenuOpen,
-                        onDismissRequest = { hideDelayMenuOpen = false }
-                    ) {
-                        PlayerMath.progressHideDelayOptions.forEach { seconds ->
-                            DropdownMenuItem(
-                                text = { Text(if (seconds == 0) "永不隱藏" else "${seconds} 秒") },
-                                onClick = {
-                                    hideDelay = seconds
-                                    hideDelayMenuOpen = false
-                                }
-                            )
-                        }
-                    }
-                }
-                Text("隱藏後單點影片畫面即可重新顯示進度條。",
-                    color = UiColors.Subtle, style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.height(12.dp))
-                Text("進度條粗度：${PlayerMath.progressThicknessDp(scale).toInt()} dp")
-                Slider(value = scale, onValueChange = { scale = it }, valueRange = .8f..2.5f)
-                Text("進度條透明度：${(transparency * 100f).toInt()}%")
-                Slider(
-                    value = transparency,
-                    onValueChange = { transparency = it },
-                    valueRange = 0f.. .85f
-                )
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
-                ) {
-                    Text("進度條前顯示播放／暫停鈕", Modifier.weight(1f))
-                    Switch(checked = playBtn, onCheckedChange = { playBtn = it })
-                }
-                Text("進度條位置（離底部）：${offset.toInt()} dp")
-                Slider(
-                    value = offset,
-                    onValueChange = { offset = it },
-                    valueRange = 0f..PlayerMath.PROGRESS_MAX_BOTTOM_OFFSET_DP
-                )
-                Text(
-                    "實際進度線預覽（可拖動）",
-                    color = UiColors.Subtle, style = MaterialTheme.typography.bodySmall
-                )
-                Box(
-                    Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp)
-                        .background(Color.Black, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
-                        .height(66.dp),
-                    contentAlignment = androidx.compose.ui.Alignment.Center
-                ) {
-                    Timeline(
-                        previewProgress, { previewProgress = it },
-                        scale, 1f - transparency
-                    )
-                }
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                Text(if (canManage) "媒體管理權限：已啟用"
-                     else "媒體管理權限：未啟用（刪除時由 Android 再次確認）",
-                    style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = onRequestManage) { Text("前往 Android 媒體管理設定") }
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                Text("Google 雲端備份", style = MaterialTheme.typography.bodyMedium)
-                Text("第一次使用前，要先在 Google Cloud 建立 App 的登入設定。",
-                    color = UiColors.Subtle, style = MaterialTheme.typography.bodySmall)
-                Row {
-                    TextButton(onClick = onCloudAccounts) { Text("雲端帳號管理") }
-                    TextButton(onClick = onCloudGuide) { Text("設定教學") }
-                }
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                Text("除錯紀錄", style = MaterialTheme.typography.bodyMedium)
-                Text("包含裝置資訊、錯誤訊息與最近操作（不含帳號權杖與檔案內容），複製後可貼給開發者。",
-                    color = UiColors.Subtle, style = MaterialTheme.typography.bodySmall)
-                Row {
-                    TextButton(onClick = onCopyLog) { Text("複製除錯紀錄") }
-                    TextButton(onClick = onClearLog) { Text("清除") }
-                }
-                Text("影片與照片預設只存在本機；只有你選擇「備份到 Google 雲端」的檔案會上傳到雲端硬碟的「${CloudDrive.FOLDER_NAME}」資料夾，可在「雲端」分頁直接播放。",
-                    color = UiColors.Subtle, style = MaterialTheme.typography.bodySmall)
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onSave(scale, 1f - transparency, hideDelay, offset, playBtn) }) { Text("儲存") }
-        },
-        dismissButton = {
-            TextButton(onClick = { onSave(1f, .72f, 5, 0f, false) }) { Text("恢復預設") }
-        }
-    )
-}

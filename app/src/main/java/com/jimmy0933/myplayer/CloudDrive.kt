@@ -404,11 +404,13 @@ object CloudDrive {
         } finally {
             start.disconnect()
         }
-        val input: InputStream = context.contentResolver.openInputStream(media.uri)
-            ?: throw IOException("無法開啟本機檔案")
-        input.use { stream ->
+        // Send in chunks. A dropped connection or timeout does not fail the
+        // file: ask Google how much it already has and resume from there.
+        var stream: InputStream = openAt(context, media, 0L)
+        try {
             val buffer = ByteArray(CHUNK)
             var sent = 0L
+            var failures = 0
             while (sent < total) {
                 var filled = 0
                 while (filled < CHUNK && sent + filled < total) {
@@ -418,20 +420,76 @@ object CloudDrive {
                 }
                 if (filled == 0) throw IOException("檔案在上傳中變短了")
                 val end = sent + filled - 1
-                val put = open(session, "PUT", tokenProvider())
-                try {
-                    put.doOutput = true
-                    put.setFixedLengthStreamingMode(filled)
-                    put.setRequestProperty("Content-Range", "bytes $sent-$end/$total")
-                    put.outputStream.use { it.write(buffer, 0, filled) }
-                    val code = put.responseCode
-                    if (code != 308 && code !in 200..299) put.readBody()
-                } finally {
-                    put.disconnect()
+                val received: Long = try {
+                    val put = open(session, "PUT", tokenProvider())
+                    try {
+                        put.doOutput = true
+                        put.setFixedLengthStreamingMode(filled)
+                        put.setRequestProperty("Content-Range", "bytes $sent-$end/$total")
+                        put.outputStream.use { it.write(buffer, 0, filled) }
+                        val code = put.responseCode
+                        when {
+                            code in 200..299 -> total
+                            code == 308 -> rangeEnd(put.getHeaderField("Range"))
+                            code in 500..599 -> throw IOException("Google 暫時錯誤 $code")
+                            else -> { put.readBody(); total }
+                        }
+                    } finally {
+                        put.disconnect()
+                    }
+                } catch (e: IOException) {
+                    if (e is DriveHttpException || ++failures > UPLOAD_RETRIES) throw e
+                    AppLog.w("CloudDrive", "${media.name} 上傳中斷（${e.javaClass.simpleName}），第 $failures 次重試")
+                    Thread.sleep(2_000L * failures)
+                    uploadStatus(session, total, tokenProvider())
                 }
-                sent += filled
+                if (received != sent + filled) {
+                    // Google kept a different amount than we sent: continue from its offset.
+                    stream.close()
+                    stream = openAt(context, media, received)
+                }
+                sent = received
                 onProgress(sent, total)
             }
+        } finally {
+            stream.close()
+        }
+    }
+
+    private const val UPLOAD_RETRIES = 5
+
+    private fun openAt(context: Context, media: LocalMedia, offset: Long): InputStream {
+        val stream = context.contentResolver.openInputStream(media.uri)
+            ?: throw IOException("無法開啟本機檔案")
+        var left = offset
+        while (left > 0) {
+            val skipped = stream.skip(left)
+            if (skipped <= 0) { stream.close(); throw IOException("無法定位到檔案位置 $offset") }
+            left -= skipped
+        }
+        return stream
+    }
+
+    /** Next byte Google wants, from a 308 "Range: bytes=0-N" header (none means 0). */
+    private fun rangeEnd(range: String?): Long =
+        range?.substringAfterLast('-')?.trim()?.toLongOrNull()?.plus(1) ?: 0L
+
+    /** Ask a resumable session how many bytes it has; [total] if it is already complete. */
+    private fun uploadStatus(session: String, total: Long, token: String): Long {
+        val check = open(session, "PUT", token)
+        try {
+            check.doOutput = true
+            check.setFixedLengthStreamingMode(0)
+            check.setRequestProperty("Content-Range", "bytes */$total")
+            check.outputStream.close()
+            return when (val code = check.responseCode) {
+                in 200..299 -> total
+                308 -> rangeEnd(check.getHeaderField("Range"))
+                in 500..599 -> throw IOException("Google 暫時錯誤 $code")
+                else -> { check.readBody(); throw IOException("上傳工作階段失效（$code）") }
+            }
+        } finally {
+            check.disconnect()
         }
     }
 
