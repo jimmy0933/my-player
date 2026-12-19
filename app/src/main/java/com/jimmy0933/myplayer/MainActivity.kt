@@ -153,7 +153,6 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     var cloudStatus by remember { mutableStateOf("") }
     var cloudTrashItems by remember { mutableStateOf(emptyList<LocalMedia>()) }
     var cloudFolder by remember { mutableStateOf("") }
-    var showCloudGuide by remember { mutableStateOf(false) }
     // Whole-folder delete: path + local items, and the folder to tidy afterwards.
     var folderDeleteRequest by remember { mutableStateOf<Pair<String, List<LocalMedia>>?>(null) }
     var folderToTidy by remember { mutableStateOf<String?>(null) }
@@ -283,7 +282,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 "statusCode=$code data=${result.data != null} extras=[$extras]", reason)
             notice = when (code) {
                 10 -> "Google 登入設定錯誤（10）：Google Cloud 找不到符合套件名稱與 SHA-1 的 Android OAuth 用戶端"
-                12500, 8 -> "Google 登入失敗（$code）：請確認 OAuth 同意畫面已設定，且帳號已加入測試使用者"
+                12500, 8 -> "Google 登入失敗（$code），請稍後再試；仍失敗請複製除錯紀錄回報"
                 7 -> "Google 登入失敗（7）：網路連線問題"
                 null, 12501, 16 -> "Google 登入畫面已關閉（${code ?: "無代碼"}），請再試一次"
                 else -> "Google 登入失敗（$code）：${reason?.message.orEmpty()}"
@@ -732,7 +731,6 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 AppLog.i("Cloud", "使用者取消$kind")
                 notice = "已取消$kind（已完成的檔案保留）"
             },
-            onCloudHelp = { showCloudGuide = true },
             cloudAccountCount = cloudAccountCount,
             onCloudAccounts = { showCloudAccounts = true; loadAccountQuotas() },
             cloudAll = cloudMedia,
@@ -867,7 +865,6 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         )
     }
 
-    if (showCloudGuide) CloudSetupGuideDialog(onDismiss = { showCloudGuide = false })
 
     if (showCloudAccounts) {
         CloudAccountsDialog(
@@ -895,7 +892,6 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                     loadCloud()
                 }
             },
-            onGuide = { showCloudGuide = true },
             onDismiss = { showCloudAccounts = false },
             onRefresh = { accountsVersion++; loadAccountQuotas() }
         )
@@ -1025,7 +1021,6 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 notice = "已複製除錯紀錄，可直接貼給開發者"
             },
             onClearLog = { AppLog.clear(); notice = "已清除除錯紀錄" },
-            onCloudGuide = { showSettings = false; showCloudGuide = true },
             onCloudAccounts = { showSettings = false; showCloudAccounts = true; loadAccountQuotas() },
             onDismiss = { showSettings = false },
             onSave = { size, opacity, delay, offset, playBtn ->

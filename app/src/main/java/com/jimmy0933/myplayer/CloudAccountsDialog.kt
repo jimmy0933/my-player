@@ -55,7 +55,6 @@ fun CloudAccountsDialog(
     onMove: (String, Int) -> Unit,
     onRemove: (String) -> Unit,
     onReconnect: (String) -> Unit,
-    onGuide: () -> Unit,
     onDismiss: () -> Unit,
     onRefresh: () -> Unit = {}
 ) {
@@ -178,9 +177,6 @@ fun CloudAccountsDialog(
                         Icon(Icons.Default.PersonAdd, null)
                         Spacer(Modifier.width(8.dp))
                         Text("新增 Google 帳號", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                    }
-                    TextButton(onClick = onGuide, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                        Text("Google 設定教學", color = UiColors.Subtle)
                     }
                 }
             }

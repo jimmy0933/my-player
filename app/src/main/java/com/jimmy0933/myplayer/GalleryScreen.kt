@@ -94,7 +94,6 @@ fun GalleryScreen(
     cloudStatus: String = "",
     cloudLoading: Boolean = false,
     onCloudConnect: () -> Unit = {},
-    onCloudHelp: () -> Unit = {},
     /** Number of Google accounts in the app's cloud pool. */
     cloudAccountCount: Int = 0,
     onCloudAccounts: () -> Unit = {},
@@ -497,9 +496,7 @@ fun GalleryScreen(
                     color = Color.White, fontSize = 13.sp, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
                 )
-                if (cloudAccountCount == 0) {
-                    TextButton(onClick = onCloudHelp) { Text("設定教學", color = UiColors.Subtle) }
-                } else {
+                if (cloudAccountCount > 0) {
                     TextButton(onClick = onCloudAccounts) {
                         Text("帳號 $cloudAccountCount", color = UiColors.Subtle)
                     }
@@ -524,7 +521,7 @@ fun GalleryScreen(
                     Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                     when {
                         cloudLoading -> "正在讀取 Google 雲端…"
-                        cloudAccountCount == 0 -> "按上方「連結 Google」登入後，即可播放雲端備份。\n第一次使用請先看「設定教學」，在 Google Cloud 建立登入設定。"
+                        cloudAccountCount == 0 -> "按上方「連結 Google」選擇帳號並允許存取，\n就能備份與播放雲端上的影片和照片。"
                         else -> "雲端還沒有備份。長按選取本機影片或照片，\n從右上選單選「備份到 Google 雲端」。"
                     }
                 )

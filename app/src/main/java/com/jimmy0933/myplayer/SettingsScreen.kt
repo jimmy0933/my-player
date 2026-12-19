@@ -35,7 +35,6 @@ internal fun SettingsScreen(
     cloudAccountCount: Int,
     onCopyLog: () -> Unit,
     onClearLog: () -> Unit,
-    onCloudGuide: () -> Unit,
     onCloudAccounts: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (Float, Float, Int, Float, Boolean) -> Unit,
@@ -151,10 +150,6 @@ internal fun SettingsScreen(
                         SettingsRow(Icons.Default.Cloud, "雲端帳號",
                             if (cloudAccountCount == 0) "尚未新增帳號" else "$cloudAccountCount 個帳號 · 查看空間與狀態",
                             onClick = onCloudAccounts)
-                        CardDivider()
-                        SettingsRow(Icons.Default.MenuBook, "Google 設定教學",
-                            "第一次使用前的 Google Cloud 設定", tint = UiColors.Lavender,
-                            onClick = onCloudGuide)
                     }
                     Text("只有你選擇「備份到 Google 雲端」的檔案會上傳到雲端硬碟的「${CloudDrive.FOLDER_NAME}」資料夾。",
                         color = UiColors.Subtle, fontSize = 12.sp, lineHeight = 17.sp,
