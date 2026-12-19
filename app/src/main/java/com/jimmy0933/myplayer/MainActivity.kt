@@ -36,6 +36,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -630,6 +631,22 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         folder = FolderNavigation.parent(folder)
         prefs.edit().putString("gallery_folder", folder).apply()
         selected = emptySet()
+    }
+    // Warm the caches with the items a vertical swipe can reach next, after the
+    // current one had a moment to start. Leaving or moving on cancels it.
+    LaunchedEffect(viewerItems, viewerIndex) {
+        val items = viewerItems ?: return@LaunchedEffect
+        val neighbors = listOf(viewerIndex + 1, viewerIndex - 1)
+            .mapNotNull { items.getOrNull(it) }.filter { CloudDrive.isCloud(it) }
+        if (neighbors.isEmpty()) return@LaunchedEffect
+        delay(1_500)
+        withContext(Dispatchers.IO) {
+            for (item in neighbors) {
+                if (!isActive) break
+                runCatching { CloudImages.prefetch(context, item) }
+                    .onFailure { AppLog.w("Prefetch", "預先載入失敗：${item.name}：${it.message}") }
+            }
+        }
     }
     if (inViewer != null) {
         val viewing = viewerItems.orEmpty()

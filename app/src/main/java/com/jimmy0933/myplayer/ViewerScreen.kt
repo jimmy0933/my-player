@@ -237,13 +237,11 @@ fun ViewerScreen(
                 }
             )
         } else {
+            val cloudPhoto = CloudDrive.isCloud(media)
             AsyncImage(
-                model = ImageRequest.Builder(context).data(media.uri).crossfade(false)
-                    .apply {
-                        if (CloudDrive.isCloud(media)) CloudDrive.cachedToken(media.cloudAccount)?.let {
-                            addHeader("Authorization", "Bearer $it")
-                        }
-                    }.build(),
+                model = if (cloudPhoto) CloudImages.request(context, media)
+                    else ImageRequest.Builder(context).data(media.uri).crossfade(false).build(),
+                imageLoader = if (cloudPhoto) CloudImages.loader(context) else coil.Coil.imageLoader(context),
                 contentDescription = media.name,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize().graphicsLayer {

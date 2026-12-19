@@ -225,7 +225,15 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · smoother cloud playback
+          # My Player v$VERSION · faster cloud swiping and photos
+
+          - While you watch a cloud item, the next and previous ones are loaded
+            ahead (the start and end of videos, whole photos), so swiping to
+            them starts at once.
+          - Cloud photos are kept in the image disk cache instead of being
+            downloaded again each time they are opened.
+
+          ## v1.1.45 · smoother cloud playback
 
           - Cloud videos keep what was already streamed in a 1 GB disk cache,
             so seeking back or replaying does not download again.

@@ -618,15 +618,10 @@ object CloudDrive {
             ).also { videoCache = it }
         }
 
-    /**
-     * ExoPlayer for Drive streaming: sends a Google token with every request,
-     * keeps watched parts in a disk cache (seeking back or replaying needs no
-     * download), buffers further ahead than the default, and seeks to the
-     * nearest keyframe so each seek needs less data before playing again.
-     */
+    /** Authorized Drive HTTP source behind the shared disk cache. */
     @OptIn(UnstableApi::class)
-    fun newPlayer(context: Context, media: LocalMedia): ExoPlayer {
-        if (!isCloud(media)) return ExoPlayer.Builder(context).build()
+    private fun cacheFactory(context: Context, media: LocalMedia):
+            androidx.media3.datasource.cache.CacheDataSource.Factory {
         val http = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(15_000)
@@ -639,12 +634,47 @@ object CloudDrive {
             if (value == null) spec
             else spec.withAdditionalHeaders(mapOf("Authorization" to "Bearer $value"))
         }
-        val cached = androidx.media3.datasource.cache.CacheDataSource.Factory()
+        return androidx.media3.datasource.cache.CacheDataSource.Factory()
             .setCache(videoCache(context))
             .setUpstreamDataSourceFactory(authorized)
             // Same Drive file = same cache entry, whatever query or token is used.
             .setCacheKeyFactory { spec -> "gdrive:" + (spec.uri.pathSegments.lastOrNull() ?: spec.uri.toString()) }
             .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
+
+    /**
+     * Blocking: downloads the start (and, for MP4s whose index is at the end,
+     * the last part) of a Drive video into the disk cache, so swiping to it
+     * starts playing at once. Already-cached bytes are not downloaded again.
+     */
+    @OptIn(UnstableApi::class)
+    fun prefetchVideo(context: Context, media: LocalMedia) {
+        // Unknown size: an open-ended range would download the whole video.
+        if (!isCloud(media) || !media.isVideo || media.size <= 0) return
+        val source = cacheFactory(context, media).createDataSource()
+        val head = 4L * 1024 * 1024
+        val tail = 1L * 1024 * 1024
+        val ranges = buildList {
+            add(0L to minOf(head, media.size))
+            if (media.size > head + tail) add(media.size - tail to tail)
+        }
+        for ((position, length) in ranges) {
+            val spec = androidx.media3.datasource.DataSpec.Builder()
+                .setUri(media.uri).setPosition(position).setLength(length).build()
+            androidx.media3.datasource.cache.CacheWriter(source, spec, null, null).cache()
+        }
+    }
+
+    /**
+     * ExoPlayer for Drive streaming: sends a Google token with every request,
+     * keeps watched parts in a disk cache (seeking back or replaying needs no
+     * download), buffers further ahead than the default, and seeks to the
+     * nearest keyframe so each seek needs less data before playing again.
+     */
+    @OptIn(UnstableApi::class)
+    fun newPlayer(context: Context, media: LocalMedia): ExoPlayer {
+        if (!isCloud(media)) return ExoPlayer.Builder(context).build()
+        val cached = cacheFactory(context, media)
         val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ 30_000,
