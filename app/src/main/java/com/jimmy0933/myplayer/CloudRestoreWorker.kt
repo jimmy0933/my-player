@@ -31,6 +31,8 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
         private const val QUEUE = "cloud_restore_queue"
         private const val CHANNEL = "cloud_backup"
         private const val NOTIFICATION_ID = 4108
+        /** Minimum time between progress updates (notification + WorkManager). */
+        const val PROGRESS_INTERVAL_MS = 500L
 
         private fun prefs(context: Context) =
             context.getSharedPreferences("my_player_preferences", Context.MODE_PRIVATE)
@@ -133,10 +135,18 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
                     val token = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         CloudDrive.tokenFor(context, item)
                     }
+                    var lastPercent = -2
+                    var lastAt = 0L
                     CloudDrive.download(context, item, token) { received, total ->
                         // Cancel (notification or in-app) stops mid-file, not after it.
                         if (isStopped) throw java.io.InterruptedIOException("已取消")
                         val percent = if (total > 0) ((received * 100) / total).toInt() else -1
+                        // Network reads arrive every few KB; updating the notification
+                        // and WorkManager that often floods the system and freezes the UI.
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (percent == lastPercent || now - lastAt < PROGRESS_INTERVAL_MS) return@download
+                        lastPercent = percent
+                        lastAt = now
                         runCatching {
                             setForegroundAsync(notification(
                                 "${index + 1}/${items.size} ${item.name}" +
