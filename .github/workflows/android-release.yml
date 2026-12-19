@@ -225,7 +225,12 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · reconnect and queue fixes
+          # My Player v$VERSION · account full label
+
+          - Accounts with under 100 MB of usable space are shown as full, so the
+            "in use" label moves to the account that backups will really use.
+
+          ## v1.1.43 · reconnect and queue fixes
 
           - Backup and download queues no longer lose items when the worker and
             the UI update them at the same time.
