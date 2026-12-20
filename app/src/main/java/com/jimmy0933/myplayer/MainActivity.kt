@@ -250,6 +250,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 "名稱" -> entries.sortedBy { it.name.lowercase() }
                 "大小" -> entries.sortedByDescending { it.size }
                 "最舊" -> entries.sortedBy { it.dateAdded }
+                DATE_GROUP_SORT -> entries.sortedByDescending { it.dateAdded }
                 else -> entries.sortedByDescending { it.dateAdded }
             }
         }

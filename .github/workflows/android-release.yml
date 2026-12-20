@@ -225,7 +225,13 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · steadier cloud transfers and streaming
+          # My Player v$VERSION · group by date
+
+          - New sort option 排序：日期分組 (in the ⋮ menu): newest first, with a
+            day header (今天, 昨天, 12月19日, 2025年11月3日…) above each day's
+            photos and videos, in every tab including folders and the cloud.
+
+          ## v1.1.49 · steadier cloud transfers and streaming
 
           - Cloud downloads resume from where the connection dropped instead of
             failing the file, and renew an expired token on their own.

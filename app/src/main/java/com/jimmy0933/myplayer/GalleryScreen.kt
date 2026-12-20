@@ -150,6 +150,12 @@ fun GalleryScreen(
         if (isLandscape) 5 else 3
     }
     val gridState = rememberLazyGridState()
+    // "日期分組": a full-width day header above each day's items.
+    val dateHeaders = remember(visibleMedia, sort) {
+        if (sort == DATE_GROUP_SORT) DateGroups.headers(visibleMedia.map { it.dateAdded }) else emptyList()
+    }
+    fun mediaGridIndex(mediaIndex: Int): Int = DateGroups.gridIndex(mediaIndex, dateHeaders) +
+        if (folderMode) childFolders.size else 0
     // In a folder, the glow marks the video last played in that folder.
     val highlightKey = if (folderMode)
         prefs.getString(FolderMemory.key(shownFolder, cloudMode), null) ?: lastPlayedVideoKey
@@ -161,7 +167,7 @@ fun GalleryScreen(
             .joinToString("|")
     }
     var restoredScrollContext by remember { mutableStateOf<String?>(null) }
-    val itemCount = visibleMedia.size +
+    val itemCount = visibleMedia.size + dateHeaders.size +
         if (folderMode) childFolders.size else 0
 
     fun saveScrollPosition() {
@@ -180,7 +186,7 @@ fun GalleryScreen(
             // context above it), unless returning from the viewer does that already.
             val folderVideoIndex = if (folderMode && focusOnReturnKey == null) FolderMemory.gridIndex(
                 prefs.getString(FolderMemory.key(shownFolder, cloudMode), null),
-                visibleMedia.map { it.key }, childFolders.size) else null
+                visibleMedia.map { it.key }, 0)?.let { mediaGridIndex(it) } else null
             if (itemCount > 0 && folderVideoIndex != null) {
                 snapshotFlow { gridState.layoutInfo.totalItemsCount }.first { it > 0 }
                 gridState.scrollToItem((folderVideoIndex - gridColumns).coerceIn(0, itemCount - 1))
@@ -213,8 +219,7 @@ fun GalleryScreen(
         if (!loading && focusOnReturnKey != null && restoredScrollContext == scrollContext) {
             val mediaIndex = visibleMedia.indexOfFirst { it.key == focusOnReturnKey }
             if (mediaIndex >= 0) {
-                val gridIndex = mediaIndex +
-                    if (folderMode) childFolders.size else 0
+                val gridIndex = mediaGridIndex(mediaIndex)
                 if (gridState.layoutInfo.visibleItemsInfo.none { it.index == gridIndex }) {
                     gridState.scrollToItem(gridIndex)
                 }
@@ -330,7 +335,7 @@ fun GalleryScreen(
                         leadingIcon = { Icon(Icons.Default.ViewModule, null) },
                         onClick = { menuOpen = false; onListMode() }
                     )
-                    for (choice in listOf("最新", "最舊", "名稱", "大小")) {
+                    for (choice in listOf("最新", DATE_GROUP_SORT, "最舊", "名稱", "大小")) {
                         DropdownMenuItem(
                             text = { Text("排序：$choice${if (sort == choice) " ✓" else ""}") },
                             onClick = { menuOpen = false; onSort(choice) }
@@ -655,7 +660,7 @@ fun GalleryScreen(
                                     )
                                 }
                             }
-                            items(visibleMedia, key = { it.key }) { entry ->
+                            mediaItems(visibleMedia, dateHeaders) { entry ->
                                 MediaTile(
                                     entry = entry, listMode = listMode,
                                     imageLoader = galleryLoader,
@@ -692,7 +697,7 @@ fun GalleryScreen(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            items(visibleMedia, key = { it.key }) { entry ->
+                            mediaItems(visibleMedia, dateHeaders) { entry ->
                                 MediaTile(
                                     entry = entry, listMode = listMode,
                                     imageLoader = galleryLoader,
@@ -716,7 +721,7 @@ fun GalleryScreen(
                         }
                         if (visibleMedia.size > if (listMode) 8 else 21) {
                             GridFastScroll(
-                                gridState, visibleMedia.size,
+                                gridState, visibleMedia.size + dateHeaders.size,
                                 modifier = Modifier.align(Alignment.CenterEnd)
                                     .fillMaxHeight().width(20.dp)
                             )
@@ -734,6 +739,29 @@ fun GalleryScreen(
 }
 
 private fun galleryIsEmpty(items: List<LocalMedia>) = items.isEmpty()
+
+const val DATE_GROUP_SORT = "日期分組"
+
+/** Media tiles, with a full-width day header before each day when [headers] is not empty. */
+private fun androidx.compose.foundation.lazy.grid.LazyGridScope.mediaItems(
+    media: List<LocalMedia>,
+    headers: List<DateGroups.Header>,
+    tile: @Composable (LocalMedia) -> Unit
+) {
+    if (headers.isEmpty()) {
+        items(media, key = { it.key }) { tile(it) }
+        return
+    }
+    headers.forEachIndexed { i, header ->
+        val end = headers.getOrNull(i + 1)?.firstIndex ?: media.size
+        item(key = "date:${header.key}", span = { GridItemSpan(maxLineSpan) }) {
+            Text(header.label, color = Color.White, fontWeight = FontWeight.SemiBold,
+                fontSize = 17.sp,
+                modifier = Modifier.padding(start = 4.dp, top = 14.dp, bottom = 4.dp))
+        }
+        items(media.subList(header.firstIndex, end), key = { it.key }) { tile(it) }
+    }
+}
 
 /** Root › level › level; the current level is white, the rest are links. */
 @Composable
