@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -142,6 +144,27 @@ fun ViewerScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     BackHandler { onBack() }
+    if (showDetails) {
+        val details by produceState(emptyList<Pair<String, String>>(), media.key) {
+            value = MediaDetails.load(context, media)
+        }
+        AlertDialog(
+            onDismissRequest = { showDetails = false },
+            confirmButton = { TextButton(onClick = { showDetails = false }) { Text("關閉") } },
+            title = { Text("詳細資料") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    if (details.isEmpty()) Text("讀取中…")
+                    details.forEach { (label, value) ->
+                        Text(label, color = UiColors.Subtle,
+                            style = MaterialTheme.typography.labelMedium)
+                        Text(value, style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(bottom = 10.dp))
+                    }
+                }
+            }
+        )
+    }
     var zoom by remember(media.key) { mutableFloatStateOf(1f) }
     var translation by remember(media.key) { mutableStateOf(Offset.Zero) }
     var currentMs by remember(media.key) { mutableLongStateOf(0L) }
@@ -149,6 +172,7 @@ fun ViewerScreen(
     var controlsVisible by remember(media.key) { mutableStateOf(true) }
     var switchHint by remember { mutableStateOf<Int?>(null) }
     var previewMenuOpen by remember(media.key) { mutableStateOf(false) }
+    var showDetails by remember(media.key) { mutableStateOf(false) }
     var interaction by remember(media.key) { mutableIntStateOf(0) }
     var lastTapTime by remember(media.key) { mutableLongStateOf(-1L) }
     var lastTapPoint by remember(media.key) { mutableStateOf(Offset.Zero) }
@@ -468,6 +492,13 @@ fun ViewerScreen(
                         expanded = previewMenuOpen,
                         onDismissRequest = { previewMenuOpen = false }
                     ) {
+                        DropdownMenuItem(
+                            text = { Text("詳細資料") },
+                            onClick = {
+                                previewMenuOpen = false
+                                showDetails = true
+                            }
+                        )
                         DropdownMenuItem(
                             text = { Text("進度條與播放器設定") },
                             onClick = {

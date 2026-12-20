@@ -225,7 +225,13 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · group by date
+          # My Player v$VERSION · file details
+
+          - The ⋮ menu of a full-screen photo or video has 詳細資料: name, type,
+            size, length, resolution, date taken, date added, date modified and
+            full path. Cloud backups show their account, original folder and date.
+
+          ## v1.1.50 · group by date
 
           - New sort option 排序：日期分組 (in the ⋮ menu): newest first, with a
             day header (今天, 昨天, 12月19日, 2025年11月3日…) above each day's
