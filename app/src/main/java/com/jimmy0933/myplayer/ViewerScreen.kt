@@ -144,6 +144,7 @@ fun ViewerScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     BackHandler { onBack() }
+    var showDetails by remember(media.key) { mutableStateOf(false) }
     if (showDetails) {
         val details by produceState(emptyList<Pair<String, String>>(), media.key) {
             value = MediaDetails.load(context, media)
@@ -172,7 +173,6 @@ fun ViewerScreen(
     var controlsVisible by remember(media.key) { mutableStateOf(true) }
     var switchHint by remember { mutableStateOf<Int?>(null) }
     var previewMenuOpen by remember(media.key) { mutableStateOf(false) }
-    var showDetails by remember(media.key) { mutableStateOf(false) }
     var interaction by remember(media.key) { mutableIntStateOf(0) }
     var lastTapTime by remember(media.key) { mutableLongStateOf(-1L) }
     var lastTapPoint by remember(media.key) { mutableStateOf(Offset.Zero) }
