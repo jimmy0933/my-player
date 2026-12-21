@@ -321,15 +321,69 @@ object CloudDrive {
      * Moves a backup to Drive folder [folderId] (= [path] under the backup folder)
      * and records the new path on it, so the app and Drive show the same place.
      */
-    fun move(token: String, media: LocalMedia, folderId: String, path: String, name: String) {
-        val id = fileId(media)
+    fun move(token: String, media: LocalMedia, folderId: String, path: String, name: String) =
+        reparent(token, fileId(media), folderId, JSONObject().put("name", name)
+            .put("appProperties", JSONObject()
+                .put("relativePath", pathProperty("$path/") ?: JSONObject.NULL)))
+
+    /** Puts file or folder [id] into [folderId] only, applying [changes] with it. */
+    private fun reparent(token: String, id: String, folderId: String, changes: JSONObject) {
         val parents = jsonRequest("$API/files/$id?fields=parents", "GET", token, null)
             .optJSONArray("parents")
         val old = (0 until (parents?.length() ?: 0)).map { parents!!.getString(it) } - folderId
         val remove = if (old.isEmpty()) "" else "&removeParents=${q(old.joinToString(","))}"
-        jsonRequest("$API/files/$id?fields=id&addParents=${q(folderId)}$remove", "PATCH", token,
-            JSONObject().put("name", name).put("appProperties", JSONObject()
-                .put("relativePath", pathProperty("$path/") ?: JSONObject.NULL)))
+        jsonRequest("$API/files/$id?fields=id&addParents=${q(folderId)}$remove", "PATCH", token, changes)
+    }
+
+    /**
+     * Moves folder [source] (path) with everything in it so that it becomes
+     * [destination], in one account. Normally Drive moves the folder itself; if
+     * [destination] already exists the contents are merged into it file by file.
+     * Safe to run again after a failure. Returns one message per failed file.
+     */
+    fun moveFolder(token: String, account: String, source: String, destination: String): List<String> {
+        val root = folderId(token)
+        val before = listFiles(token, account)
+        val sourceIds = before.folderIds.filterValues { it == source }.keys
+        val merge = destination in before.folders
+        val cache = mutableMapOf<String, String>()
+        if (!merge && sourceIds.isNotEmpty()) {
+            val parent = ensurePath(token, root, FolderNavigation.parent(destination), cache)
+            sourceIds.forEach { reparent(token, it, parent, JSONObject()) }
+        }
+        // Left to move one by one: everything when merging, else only old backups
+        // that sit directly in the backup folder and just carry the path.
+        val rest = before.items.filter {
+            FolderNavigation.isInside(it.relativePath, source) && (merge || it.key in before.unfiled)
+        }
+        val taken = before.items.groupBy({ FolderNavigation.normalize(it.relativePath) }, { it.name })
+            .mapValues { it.value.toMutableSet() }.toMutableMap()
+        val errors = mutableListOf<String>()
+        for (item in rest) {
+            try {
+                val path = FolderNavigation.rebase(item.relativePath, source, destination)
+                val names = taken.getOrPut(path) { mutableSetOf() }
+                val name = FolderNavigation.freeName(item.name, names)
+                move(token, item, ensurePath(token, root, path, cache), path, name)
+                names += name
+            } catch (e: DriveHttpException) {
+                if (e.code == 401) throw e // new token, then the whole move runs again
+                errors += "${item.name}：${e.message}"
+            } catch (e: IOException) {
+                errors += "${item.name}：${e.message ?: e.javaClass.simpleName}"
+            }
+        }
+        if (merge && errors.isEmpty()) {
+            before.folders.filter { FolderNavigation.isInside(it, source) }.forEach {
+                ensurePath(token, root, FolderNavigation.rebase(it, source, destination), cache)
+            }
+            // Remove the old folder only when Drive confirms nothing is left in it.
+            if (listFiles(token, account).items.none { FolderNavigation.isInside(it.relativePath, source) })
+                sourceIds.forEach {
+                    jsonRequest("$API/files/$it?fields=id", "PATCH", token, JSONObject().put("trashed", true))
+                }
+        }
+        return errors
     }
 
     /** Copies a backup inside its own account; Google copies it, nothing is downloaded. */
@@ -363,7 +417,14 @@ object CloudDrive {
         return FolderNavigation.treePaths(folders, rootId)
     }
 
-    class AccountFiles(val items: List<LocalMedia>, val folders: Set<String>)
+    /**
+     * [folderIds]: Drive folder id -> path. [unfiled]: keys of backups that are not
+     * in a Drive subfolder, whose path is only recorded on the file.
+     */
+    class AccountFiles(val items: List<LocalMedia>, val folderIds: Map<String, String>,
+                       val unfiled: Set<String>) {
+        val folders: Set<String> = folderIds.values.filter { it.isNotEmpty() }.toSet()
+    }
 
     /** Every non-trashed photo and video My Player backed up, in any subfolder. */
     fun list(token: String, account: String? = null): List<LocalMedia> =
@@ -375,6 +436,7 @@ object CloudDrive {
      */
     fun listFiles(token: String, account: String? = null): AccountFiles {
         val paths = folderPaths(token, folderId(token))
+        val unfiled = mutableSetOf<String>()
         val fields = "nextPageToken,files(id,name,mimeType,size,createdTime,thumbnailLink,parents," +
             "appProperties,videoMediaMetadata(durationMillis))"
         val query = "mimeType != '$FOLDER_MIME' and trashed = false"
@@ -395,6 +457,9 @@ object CloudDrive {
                 val created = runCatching {
                     java.time.Instant.parse(file.optString("createdTime")).epochSecond
                 }.getOrDefault(0L)
+                val treePath = paths[file.optJSONArray("parents")?.optString(0).orEmpty()]
+                    ?.takeIf { it.isNotEmpty() }
+                if (treePath == null) unfiled += streamUrl(id).toString()
                 all += LocalMedia(
                     uri = streamUrl(id),
                     id = id.hashCode().toLong(),
@@ -405,8 +470,7 @@ object CloudDrive {
                     durationMs = file.optJSONObject("videoMediaMetadata")
                         ?.optString("durationMillis")?.toLongOrNull()
                         ?: props?.optString("durationMs")?.toLongOrNull() ?: 0L,
-                    relativePath = paths[file.optJSONArray("parents")?.optString(0).orEmpty()]
-                        ?.takeIf { it.isNotEmpty() }?.let { "$it/" }
+                    relativePath = treePath?.let { "$it/" }
                         ?: props?.optString("relativePath").orEmpty(),
                     isVideo = isVideo,
                     thumbnailUrl = file.optString("thumbnailLink").takeIf { it.isNotBlank() },
@@ -416,7 +480,7 @@ object CloudDrive {
             }
             page = json.optString("nextPageToken").takeIf { it.isNotBlank() }
         } while (page != null)
-        return AccountFiles(all, paths.values.filter { it.isNotEmpty() }.toSet())
+        return AccountFiles(all, paths, unfiled)
     }
 
     /** Same name and size, or the same MediaStore item, is treated as already backed up. */

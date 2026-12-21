@@ -225,7 +225,15 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · copy, move and folders in the cloud
+          # My Player v$VERSION · move and download whole cloud folders
+
+          - Cloud folders have 移動整個資料夾 in their ⋮ menu: the folder moves with
+            its files and subfolders, in every account. If the destination
+            already has a folder with that name, the two are merged.
+          - Downloading a cloud folder also creates its empty folders on the
+            phone (needs all-files access).
+
+          ## v1.1.52 · copy, move and folders in the cloud
 
           - Select cloud backups, then ⋮ → 在雲端複製 / 在雲端移動. Google does it
             on its side, so nothing is downloaded or uploaded again.

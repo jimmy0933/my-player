@@ -68,6 +68,22 @@ object FolderNavigation {
         return paths
     }
 
+    /** True for [folder] itself and everything below it. */
+    fun isInside(path: String, folder: String): Boolean {
+        val p = normalize(path)
+        val f = normalize(folder)
+        return f.isEmpty() || p == f || p.startsWith("$f/")
+    }
+
+    /** [path] after its ancestor folder [from] became [to]. */
+    fun rebase(path: String, from: String, to: String): String =
+        normalize(normalize(to) + "/" + normalize(path).removePrefix(normalize(from)))
+
+    /** Folder path without characters phone storage refuses, so it can be downloaded. */
+    fun storable(path: String): String =
+        normalize(path.replace(Regex("[<>:\"|?*\\p{Cntrl}]"), "_").split('/')
+            .joinToString("/") { it.trim() })
+
     /** [name], or "name (1).ext", "name (2).ext"… if it is already in [taken]. */
     fun freeName(name: String, taken: Set<String>): String {
         if (name !in taken) return name

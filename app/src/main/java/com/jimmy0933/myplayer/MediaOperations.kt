@@ -105,6 +105,12 @@ object MediaOperations {
 
     fun storageRoot(): java.io.File = android.os.Environment.getExternalStorageDirectory()
 
+    /** Makes [folder] on internal storage (needs all-files access); true if it exists afterwards. */
+    fun createFolder(folder: String): Boolean {
+        val dir = java.io.File(storageRoot(), FolderNavigation.normalize(folder))
+        return dir.isDirectory || dir.mkdirs() || dir.isDirectory
+    }
+
     /** Real subfolders on internal storage (needs all-files access), hiding system/dot folders. */
     fun listDirectories(folder: String): List<String> {
         val dir = java.io.File(storageRoot(), FolderNavigation.normalize(folder))

@@ -152,6 +152,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     var cloudMedia by remember { mutableStateOf(emptyList<LocalMedia>()) }
     var cloudFolders by remember { mutableStateOf(emptySet<String>()) }
     // Move/copy inside Google Drive: "移動"/"複製" and the chosen backups.
+    var cloudFolderMove by remember { mutableStateOf<String?>(null) }
     var cloudTransfer by remember { mutableStateOf<Pair<String, List<LocalMedia>>?>(null) }
     var cloudLoading by remember { mutableStateOf(false) }
     var cloudStatus by remember { mutableStateOf("") }
@@ -524,6 +525,67 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             else -> null
         }
     }
+    /** Moves Drive folder [source] with everything in it into [parent] ("" = top level). */
+    fun moveCloudFolder(source: String, parent: String) {
+        val destination = FolderNavigation.normalize("$parent/${source.substringAfterLast('/')}")
+        when {
+            destination == source -> { notice = "資料夾已經在這個位置"; return }
+            FolderNavigation.isInside(parent, source) && parent.isNotEmpty() -> {
+                notice = "不能把資料夾移到它自己裡面"; return
+            }
+            // A running upload already chose its Drive folders and would follow the old one.
+            backupInfo?.state == WorkInfo.State.RUNNING -> {
+                notice = "正在備份，請等備份完成或取消後再移動資料夾"; return
+            }
+        }
+        withAccounts {
+            selected = emptySet()
+            notice = "移動雲端資料夾中：${source.substringAfterLast('/')}"
+            val errors = mutableListOf<String>()
+            withContext(Dispatchers.IO) {
+                val accounts = CloudDrive.accounts(context)
+                // The folder can be spread over accounts: all must be connected first.
+                accounts.forEach { CloudDrive.tokenBlocking(context, it) }
+                accounts.forEach { account ->
+                    try {
+                        errors += CloudDrive.authed(context, account) {
+                            CloudDrive.moveFolder(it, account, source, destination)
+                        }
+                    } catch (e: Exception) {
+                        AppLog.e("Cloud", "移動雲端資料夾 $source → $destination 失敗（$account）", e)
+                        errors += "$account：${e.message ?: e.javaClass.simpleName}"
+                    }
+                }
+            }
+            if (errors.isEmpty()) {
+                if (FolderNavigation.isInside(cloudFolder, source))
+                    cloudFolder = FolderNavigation.rebase(cloudFolder, source, destination)
+                notice = "已移動雲端資料夾到：$destination"
+            } else {
+                notice = "資料夾沒有全部移動完成，再移動一次會接著處理剩下的"
+                operationErrors = errors
+            }
+            loadCloud()
+        }
+    }
+    /** Downloads Drive folder [path]; folders without files are created on the phone too. */
+    fun downloadCloudFolder(path: String) {
+        val items = cloudMedia.filter { FolderNavigation.isInside(it.relativePath, path) }
+        val folders = cloudFolders.filter { FolderNavigation.isInside(it, path) } + path
+        scope.launch {
+            val allowed = MediaOperations.hasAllFilesAccess()
+            val failed = if (!allowed) emptyList() else withContext(Dispatchers.IO) {
+                folders.filterNot { MediaOperations.createFolder(it) }
+            }
+            if (items.isNotEmpty()) startRestore(items)
+            else notice = when {
+                !allowed -> "這是空資料夾，要開啟「所有檔案存取權」才能在本機建立"
+                failed.isEmpty() -> "已在本機建立空資料夾：$path"
+                else -> "無法在本機建立資料夾：${failed.first()}"
+            }
+            if (failed.isNotEmpty()) AppLog.w("Files", "無法建立本機資料夾：${failed.joinToString()}")
+        }
+    }
     val uploadLine = transferLine(backupInfo, "上傳")
     val downloadLine = transferLine(restoreInfo, "下載")
     LaunchedEffect(restoreInfo?.id, restoreInfo?.state, restoreInfo?.progress) {
@@ -836,7 +898,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 }
                 when {
                     kind == "備份" -> startBackup(gallery.filter(::inside))
-                    kind == "下載" -> startRestore(cloudMedia.filter(::inside))
+                    kind == "下載" -> downloadCloudFolder(path)
+                    kind == "移動" -> cloudFolderMove = path
                     browserMode == "雲端" -> {
                         cloudTrashFolder = path
                         cloudTrashItems = cloudMedia.filter(::inside)
@@ -958,6 +1021,22 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         )
     }
 
+
+    cloudFolderMove?.let { source ->
+        FolderDestinationDialog(
+            folders = (cloudFolders + cloudMedia.map { FolderNavigation.normalize(it.relativePath) })
+                .filter { it.isNotEmpty() && !FolderNavigation.isInside(it, source) },
+            operation = "移動",
+            entries = emptyList(),
+            cloud = true,
+            movedFolder = source,
+            onDismiss = { cloudFolderMove = null },
+            onApply = { target ->
+                cloudFolderMove = null
+                moveCloudFolder(source, target)
+            }
+        )
+    }
 
     cloudTransfer?.let { (kind, items) ->
         FolderDestinationDialog(

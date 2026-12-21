@@ -234,7 +234,7 @@ fun GalleryScreen(
     }
     if (newCloudFolderOpen) NewFolderDialog("建立", { newCloudFolderOpen = false }) { name ->
         newCloudFolderOpen = false
-        onCreateCloudFolder(FolderNavigation.normalize("$cloudFolder/$name"))
+        onCreateCloudFolder(FolderNavigation.storable("$cloudFolder/$name"))
     }
     LaunchedEffect(notice) {
         if (notice.isNotBlank() && !notice.startsWith("本機離線播放")) {
@@ -374,6 +374,11 @@ fun GalleryScreen(
                                 else Icons.Default.CloudUpload, null) },
                             onClick = { menuOpen = false
                                 onFolderAction(shownFolder, if (cloudMode) "下載" else "備份") }
+                        )
+                        if (cloudMode) DropdownMenuItem(
+                            text = { Text("移動整個「${shownFolder.substringAfterLast('/')}」") },
+                            leadingIcon = { Icon(Icons.Default.DriveFileMove, null) },
+                            onClick = { menuOpen = false; onFolderAction(shownFolder, "移動") }
                         )
                         DropdownMenuItem(
                             text = { Text("刪除整個「${shownFolder.substringAfterLast('/')}」" +
@@ -657,6 +662,12 @@ fun GalleryScreen(
                                                     else Icons.Default.CloudUpload, null) },
                                                 onClick = { folderMenu = false
                                                     onFolderAction(entry.path, if (cloudMode) "下載" else "備份") }
+                                            )
+                                            if (cloudMode) DropdownMenuItem(
+                                                text = { Text("移動整個資料夾") },
+                                                leadingIcon = { Icon(Icons.Default.DriveFileMove, null) },
+                                                onClick = { folderMenu = false
+                                                    onFolderAction(entry.path, "移動") }
                                             )
                                             DropdownMenuItem(
                                                 text = { Text(if (cloudMode) "從雲端刪除整個資料夾"
@@ -1055,6 +1066,8 @@ fun FolderDestinationDialog(
     folders: List<String>, operation: String, entries: List<LocalMedia>,
     /** Browse Google Drive folders ([folders]) instead of the phone's storage. */
     cloud: Boolean = false,
+    /** Set when a whole folder is moved: its path. The top level is then allowed too. */
+    movedFolder: String? = null,
     onDismiss: () -> Unit, onApply: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -1064,7 +1077,8 @@ fun FolderDestinationDialog(
     val choices = (defaults + folders + created).distinct().sorted()
     // Open where the selected files already are, like a file explorer.
     var destination by remember(operation) {
-        mutableStateOf(FolderNavigation.normalize(entries.firstOrNull()?.relativePath.orEmpty())
+        mutableStateOf((movedFolder?.let { FolderNavigation.parent(it) }
+            ?: FolderNavigation.normalize(entries.firstOrNull()?.relativePath.orEmpty()))
             .ifBlank { if (cloud) "" else if (operation == "移動") "Movies/MyPlayer" else "Pictures/MyPlayer" })
     }
     // Re-check "All files access" when returning from Android settings.
@@ -1110,7 +1124,8 @@ fun FolderDestinationDialog(
                 Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "取消", tint = Color.White) }
-                    Text("${operation} ${entries.size} 個項目到…", color = Color.White,
+                    Text(if (movedFolder != null) "移動「${movedFolder.substringAfterLast('/')}」到…"
+                        else "${operation} ${entries.size} 個項目到…", color = Color.White,
                         fontWeight = FontWeight.SemiBold, fontSize = 18.sp,
                         modifier = Modifier.weight(1f), maxLines = 1)
                     IconButton(onClick = { newFolderOpen = true }) {
@@ -1215,7 +1230,7 @@ fun FolderDestinationDialog(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(onClick = onDismiss) { Text("取消") }
                         Spacer(Modifier.width(8.dp))
-                        Button(enabled = browsing.isNotBlank() || (allFiles && !cloud),
+                        Button(enabled = browsing.isNotBlank() || (allFiles && !cloud) || movedFolder != null,
                             onClick = { onApply(browsing) }) { Text(verb) }
                     }
                 }
@@ -1224,7 +1239,8 @@ fun FolderDestinationDialog(
     }
 
     if (newFolderOpen) NewFolderDialog("建立並進入", { newFolderOpen = false }) { name ->
-        val path = FolderNavigation.normalize("$browsing/$name")
+        val path = if (cloud) FolderNavigation.storable("$browsing/$name")
+            else FolderNavigation.normalize("$browsing/$name")
         // Drive folders are made together with the move/copy itself.
         if (allFiles && !cloud) runCatching {
             java.io.File(MediaOperations.storageRoot(), path).mkdirs()

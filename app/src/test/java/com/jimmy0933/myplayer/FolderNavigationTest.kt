@@ -96,4 +96,14 @@ class FolderNavigationTest {
         org.junit.Assert.assertEquals("a (2).mp4", FolderNavigation.freeName("a.mp4", taken))
         org.junit.Assert.assertEquals("noext (1)", FolderNavigation.freeName("noext", taken))
     }
+
+    @Test
+    fun movedFolderPaths() {
+        org.junit.Assert.assertTrue(FolderNavigation.isInside("A/B/c/", "A/B"))
+        org.junit.Assert.assertFalse(FolderNavigation.isInside("A/B2", "A/B"))
+        org.junit.Assert.assertEquals("X/B/c", FolderNavigation.rebase("A/B/c/", "A/B", "X/B"))
+        org.junit.Assert.assertEquals("B", FolderNavigation.rebase("A/B", "A/B", "B"))
+        org.junit.Assert.assertEquals("旅行/2026_12_ 東京",
+            FolderNavigation.storable("/旅行 / 2026:12? 東京 "))
+    }
 }
