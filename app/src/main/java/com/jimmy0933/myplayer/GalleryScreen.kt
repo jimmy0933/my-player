@@ -101,6 +101,9 @@ fun GalleryScreen(
     transferLines: List<Triple<String, String, Float>> = emptyList(),
     onCancelTransfer: (String) -> Unit = {},
     cloudAll: List<LocalMedia> = emptyList(),
+    /** Drive folder paths, including empty ones. */
+    cloudFolders: Set<String> = emptySet(),
+    onCreateCloudFolder: (String) -> Unit = {},
     cloudFolder: String = "",
     onCloudFolder: (String) -> Unit = {},
     /** Whole-folder action: "備份" (local tab) or "下載" (cloud tab), path includes subfolders. */
@@ -125,8 +128,9 @@ fun GalleryScreen(
     val selectionMode = GallerySelection.active(selected)
     val allFavorited = selectionMode && selected.all { it in favorites }
     // MediaStore directories only: root -> immediate child -> next level.
-    val childFolders = remember(allMedia, folder, cloudAll, cloudFolder, cloudMode) {
-        if (cloudMode) FolderNavigation.children(cloudAll.map { it.relativePath }, cloudFolder)
+    var newCloudFolderOpen by remember { mutableStateOf(false) }
+    val childFolders = remember(allMedia, folder, cloudAll, cloudFolders, cloudFolder, cloudMode) {
+        if (cloudMode) FolderNavigation.children(cloudAll.map { it.relativePath }, cloudFolder, cloudFolders)
         else FolderNavigation.children(allMedia.map { it.relativePath }, folder)
     }.sortedWith(
         compareByDescending<FolderNavigation.Child> { it.path in favoriteFolders }
@@ -228,6 +232,10 @@ fun GalleryScreen(
             onReturnFocusHandled()
         }
     }
+    if (newCloudFolderOpen) NewFolderDialog("建立", { newCloudFolderOpen = false }) { name ->
+        newCloudFolderOpen = false
+        onCreateCloudFolder(FolderNavigation.normalize("$cloudFolder/$name"))
+    }
     LaunchedEffect(notice) {
         if (notice.isNotBlank() && !notice.startsWith("本機離線播放")) {
             snackbar.showSnackbar(notice, duration = SnackbarDuration.Short)
@@ -314,6 +322,16 @@ fun GalleryScreen(
                                 onClick = { menuOpen = false; onFileAction("下載") }
                             )
                             DropdownMenuItem(
+                                text = { Text("在雲端複製（${selected.size}）") },
+                                leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
+                                onClick = { menuOpen = false; onFileAction("複製") }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("在雲端移動（${selected.size}）") },
+                                leadingIcon = { Icon(Icons.Default.DriveFileMove, null) },
+                                onClick = { menuOpen = false; onFileAction("移動") }
+                            )
+                            DropdownMenuItem(
                                 text = { Text("從 Google 雲端刪除（${selected.size}）") },
                                 leadingIcon = { Icon(Icons.Default.DeleteOutline, null) },
                                 onClick = { menuOpen = false; onFileAction("刪除") }
@@ -339,6 +357,13 @@ fun GalleryScreen(
                         DropdownMenuItem(
                             text = { Text("排序：$choice${if (sort == choice) " ✓" else ""}") },
                             onClick = { menuOpen = false; onSort(choice) }
+                        )
+                    }
+                    if (!selectionMode && cloudMode && cloudAccountCount > 0) {
+                        DropdownMenuItem(
+                            text = { Text("在這裡新增雲端資料夾") },
+                            leadingIcon = { Icon(Icons.Default.CreateNewFolder, null) },
+                            onClick = { menuOpen = false; newCloudFolderOpen = true }
                         )
                     }
                     if (!selectionMode && folderMode && shownFolder.isNotBlank()) {
@@ -534,7 +559,7 @@ fun GalleryScreen(
         ) {
             Box(Modifier.fillMaxSize()) {
             when {
-                cloudMode && cloudAll.isEmpty() -> EmptyGallery(
+                cloudMode && cloudAll.isEmpty() && cloudFolders.isEmpty() -> EmptyGallery(
                     Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                     when {
                         cloudLoading -> "正在讀取 Google 雲端…"
@@ -736,6 +761,25 @@ fun GalleryScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp))
         // Deliberately NO bottom bulk-action strip. All actions live in the top-right menu.
     }
+}
+
+/** Asks for a folder name; "a/b" makes nested folders. */
+@Composable
+private fun NewFolderDialog(confirm: String, onDismiss: () -> Unit, onCreate: (String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("新增資料夾") },
+        text = {
+            OutlinedTextField(value = name, onValueChange = { name = it },
+                singleLine = true, label = { Text("資料夾名稱") })
+        },
+        confirmButton = {
+            TextButton(enabled = FolderNavigation.normalize(name).isNotBlank(),
+                onClick = { onCreate(name) }) { Text(confirm) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
 }
 
 private fun galleryIsEmpty(items: List<LocalMedia>) = items.isEmpty()
@@ -1009,26 +1053,29 @@ private fun GridFastScroll(
 @Composable
 fun FolderDestinationDialog(
     folders: List<String>, operation: String, entries: List<LocalMedia>,
+    /** Browse Google Drive folders ([folders]) instead of the phone's storage. */
+    cloud: Boolean = false,
     onDismiss: () -> Unit, onApply: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val defaults = listOf("DCIM/Camera", "Movies", "Movies/MyPlayer", "Pictures",
-        "Pictures/MyPlayer", "Download")
+    val defaults = if (cloud) emptyList() else listOf("DCIM/Camera", "Movies", "Movies/MyPlayer",
+        "Pictures", "Pictures/MyPlayer", "Download")
     var created by remember { mutableStateOf(emptyList<String>()) }
     val choices = (defaults + folders + created).distinct().sorted()
     // Open where the selected files already are, like a file explorer.
     var destination by remember(operation) {
         mutableStateOf(FolderNavigation.normalize(entries.firstOrNull()?.relativePath.orEmpty())
-            .ifBlank { if (operation == "移動") "Movies/MyPlayer" else "Pictures/MyPlayer" })
+            .ifBlank { if (cloud) "" else if (operation == "移動") "Movies/MyPlayer" else "Pictures/MyPlayer" })
     }
     // Re-check "All files access" when returning from Android settings.
-    var allFiles by remember { mutableStateOf(MediaOperations.hasAllFilesAccess()) }
+    // Drive has no such limit: every folder is a valid destination.
+    var allFiles by remember { mutableStateOf(cloud || MediaOperations.hasAllFilesAccess()) }
     var resumeTick by remember { mutableIntStateOf(0) }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                allFiles = MediaOperations.hasAllFilesAccess()
+                allFiles = cloud || MediaOperations.hasAllFilesAccess()
                 resumeTick++
             }
         }
@@ -1038,7 +1085,7 @@ fun FolderDestinationDialog(
     val browsing = FolderNavigation.normalize(destination)
     val subfolders = remember(choices, browsing, allFiles, resumeTick) {
         val known = FolderNavigation.children(choices, browsing).map { it.name }
-        val real = if (allFiles) runCatching { MediaOperations.listDirectories(browsing) }
+        val real = if (allFiles && !cloud) runCatching { MediaOperations.listDirectories(browsing) }
             .getOrDefault(emptyList()) else emptyList()
         (known + real).distinct().sortedWith(String.CASE_INSENSITIVE_ORDER)
     }
@@ -1077,13 +1124,14 @@ fun FolderDestinationDialog(
                         .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.PhoneAndroid, null, tint = UiColors.Subtle,
+                    Icon(if (cloud) Icons.Default.Cloud else Icons.Default.PhoneAndroid, null, tint = UiColors.Subtle,
                         modifier = Modifier.size(18.dp))
                     val crumbScroll = rememberScrollState()
                     LaunchedEffect(browsing) { crumbScroll.scrollTo(crumbScroll.maxValue) }
                     FolderBreadcrumbs(
                         current = browsing,
                         onNavigate = { destination = it },
+                        rootName = if (cloud) "Google 雲端" else "內部儲存空間",
                         modifier = Modifier.weight(1f).horizontalScroll(crumbScroll)
                     )
                 }
@@ -1148,7 +1196,7 @@ fun FolderDestinationDialog(
                 // Bottom bar: final location + actions
                 Column(Modifier.fillMaxWidth().background(UiColors.Panel).padding(14.dp)) {
                     if (allFiles) {
-                        Text("目的地：內部儲存空間/${browsing}", color = UiColors.Mint,
+                        Text("目的地：${if (cloud) "Google 雲端" else "內部儲存空間"}/${browsing}", color = UiColors.Mint,
                             style = MaterialTheme.typography.bodySmall, maxLines = 2,
                             overflow = TextOverflow.Ellipsis)
                     } else {
@@ -1167,7 +1215,7 @@ fun FolderDestinationDialog(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(onClick = onDismiss) { Text("取消") }
                         Spacer(Modifier.width(8.dp))
-                        Button(enabled = browsing.isNotBlank() || allFiles,
+                        Button(enabled = browsing.isNotBlank() || (allFiles && !cloud),
                             onClick = { onApply(browsing) }) { Text(verb) }
                     }
                 }
@@ -1175,29 +1223,15 @@ fun FolderDestinationDialog(
         }
     }
 
-    if (newFolderOpen) {
-        var name by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { newFolderOpen = false },
-            title = { Text("新增資料夾") },
-            text = {
-                OutlinedTextField(value = name, onValueChange = { name = it },
-                    singleLine = true, label = { Text("資料夾名稱") })
-            },
-            confirmButton = {
-                TextButton(enabled = FolderNavigation.normalize(name).isNotBlank(), onClick = {
-                    val path = FolderNavigation.normalize(
-                        if (browsing.isEmpty()) name else "$browsing/$name")
-                    if (allFiles) runCatching {
-                        java.io.File(MediaOperations.storageRoot(), path).mkdirs()
-                    }
-                    created = created + path
-                    destination = path
-                    newFolderOpen = false
-                }) { Text("建立並進入") }
-            },
-            dismissButton = { TextButton(onClick = { newFolderOpen = false }) { Text("取消") } }
-        )
+    if (newFolderOpen) NewFolderDialog("建立並進入", { newFolderOpen = false }) { name ->
+        val path = FolderNavigation.normalize("$browsing/$name")
+        // Drive folders are made together with the move/copy itself.
+        if (allFiles && !cloud) runCatching {
+            java.io.File(MediaOperations.storageRoot(), path).mkdirs()
+        }
+        created = created + path
+        destination = path
+        newFolderOpen = false
     }
 }
 

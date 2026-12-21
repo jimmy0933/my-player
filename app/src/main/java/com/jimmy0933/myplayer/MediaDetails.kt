@@ -27,7 +27,7 @@ object MediaDetails {
             if (CloudDrive.isCloud(media)) {
                 rows += "位置" to "Google 雲端備份"
                 media.cloudAccount?.let { rows += "雲端帳號" to it }
-                if (media.relativePath.isNotBlank()) rows += "原本資料夾" to media.relativePath.trimEnd('/')
+                if (media.relativePath.isNotBlank()) rows += "雲端資料夾" to media.relativePath.trimEnd('/')
                 if (media.dateAdded > 0) rows += "加入手機" to time(media.dateAdded * 1000)
                 return@withContext rows
             }

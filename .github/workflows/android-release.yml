@@ -225,7 +225,17 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · file details
+          # My Player v$VERSION · copy, move and folders in the cloud
+
+          - Select cloud backups, then ⋮ → 在雲端複製 / 在雲端移動. Google does it
+            on its side, so nothing is downloaded or uploaded again.
+          - ⋮ → 在這裡新增雲端資料夾 creates a folder in the cloud tab.
+          - The cloud tab shows the real Drive folders, including empty ones,
+            and empty folders can be deleted.
+          - Backups in folders with long Chinese names no longer exceed Google's
+            limit for the stored path.
+
+          ## v1.1.51 · file details
 
           - The ⋮ menu of a full-screen photo or video has 詳細資料: name, type,
             size, length, resolution, date taken, date added, date modified and

@@ -45,7 +45,44 @@ object FolderNavigation {
         }
     }
 
-    fun children(mediaPaths: List<String>, currentFolder: String): List<Child> {
+    /**
+     * Folder paths from a parent-linked tree (Drive): id -> (name, parent id).
+     * Only folders that lead up to [rootId] get a path; the root itself is "".
+     */
+    fun treePaths(folders: Map<String, Pair<String, String?>>, rootId: String): Map<String, String> {
+        val paths = hashMapOf(rootId to "")
+        for (start in folders.keys) {
+            val chain = mutableListOf<String>()
+            var id: String? = start
+            while (id != null && id !in paths && id !in chain) {
+                chain += id
+                id = folders[id]?.second
+            }
+            var path = id?.let { paths[it] } ?: continue
+            for (step in chain.asReversed()) {
+                val name = folders.getValue(step).first
+                path = if (path.isEmpty()) name else "$path/$name"
+                paths[step] = path
+            }
+        }
+        return paths
+    }
+
+    /** [name], or "name (1).ext", "name (2).ext"… if it is already in [taken]. */
+    fun freeName(name: String, taken: Set<String>): String {
+        if (name !in taken) return name
+        val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
+        var n = 1
+        while (true) {
+            val candidate = "${name.substring(0, dot)} ($n)${name.substring(dot)}"
+            if (candidate !in taken) return candidate
+            n++
+        }
+    }
+
+    /** [folders] are known folder paths that are listed even when they hold no media. */
+    fun children(mediaPaths: List<String>, currentFolder: String,
+                 folders: Collection<String> = emptyList()): List<Child> {
         val current = normalize(currentFolder)
         val prefix = if (current.isEmpty()) "" else "$current/"
         val counts = mutableMapOf<String, Int>()
@@ -58,6 +95,12 @@ object FolderNavigation {
             if (name.isEmpty()) continue
             val childPath = prefix + name
             counts[childPath] = (counts[childPath] ?: 0) + 1
+        }
+        for (raw in folders) {
+            val path = normalize(raw)
+            if (!path.startsWith(prefix)) continue
+            val name = path.removePrefix(prefix).substringBefore('/')
+            if (name.isNotEmpty()) counts.putIfAbsent(prefix + name, 0)
         }
         return counts.map { (path, count) ->
             Child(path, path.substringAfterLast('/'), count)

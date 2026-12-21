@@ -177,11 +177,14 @@ object CloudDrive {
     }
 
     data class Listing(val items: List<LocalMedia>, val needAuth: List<CloudAuthRequired>,
-                       val errors: List<String>)
+                       val errors: List<String>,
+                       /** Every Drive folder under the backup folder, empty ones included. */
+                       val folders: Set<String> = emptySet())
 
     /** All backups of every account, merged. Accounts needing consent are reported. */
     fun listAll(context: Context): Listing {
         val items = mutableListOf<LocalMedia>()
+        val folders = mutableSetOf<String>()
         val needAuth = mutableListOf<CloudAuthRequired>()
         val errors = mutableListOf<String>()
         val accounts = accounts(context)
@@ -191,11 +194,13 @@ object CloudDrive {
         val pool = java.util.concurrent.Executors.newFixedThreadPool(accounts.size.coerceAtMost(5))
         try {
             val jobs = accounts.map { account ->
-                account to pool.submit<List<LocalMedia>> { authed(context, account) { list(it, account) } }
+                account to pool.submit<AccountFiles> { authed(context, account) { listFiles(it, account) } }
             }
             for ((account, job) in jobs) {
                 try {
-                    items += job.get()
+                    val files = job.get()
+                    items += files.items
+                    folders += files.folders
                 } catch (wrapped: java.util.concurrent.ExecutionException) {
                     when (val e = wrapped.cause ?: wrapped) {
                         is CloudAuthRequired -> needAuth += e
@@ -209,7 +214,7 @@ object CloudDrive {
         } finally {
             pool.shutdown()
         }
-        return Listing(items.sortedByDescending { it.dateAdded }, needAuth, errors)
+        return Listing(items.sortedByDescending { it.dateAdded }, needAuth, errors, folders)
     }
 
     fun streamUrl(fileId: String): Uri = Uri.parse("$API/files/$fileId?alt=media")
@@ -305,13 +310,72 @@ object CloudDrive {
         return parent
     }
 
+    /** appProperties allow 124 UTF-8 bytes for key + value; longer paths are left out. */
+    private fun pathProperty(relativePath: String): String? =
+        relativePath.takeIf { "relativePath".length + it.toByteArray().size <= 124 }
+
+    private fun fileId(media: LocalMedia): String =
+        media.uri.pathSegments.lastOrNull() ?: throw IOException("雲端檔案識別碼不正確")
+
     /**
-     * Every non-trashed photo and video My Player backed up, in any subfolder.
-     * Folder grouping in the app comes from each file's original relative path.
+     * Moves a backup to Drive folder [folderId] (= [path] under the backup folder)
+     * and records the new path on it, so the app and Drive show the same place.
      */
-    fun list(token: String, account: String? = null): List<LocalMedia> {
-        folderId(token)
-        val fields = "nextPageToken,files(id,name,mimeType,size,createdTime,thumbnailLink," +
+    fun move(token: String, media: LocalMedia, folderId: String, path: String, name: String) {
+        val id = fileId(media)
+        val parents = jsonRequest("$API/files/$id?fields=parents", "GET", token, null)
+            .optJSONArray("parents")
+        val old = (0 until (parents?.length() ?: 0)).map { parents!!.getString(it) } - folderId
+        val remove = if (old.isEmpty()) "" else "&removeParents=${q(old.joinToString(","))}"
+        jsonRequest("$API/files/$id?fields=id&addParents=${q(folderId)}$remove", "PATCH", token,
+            JSONObject().put("name", name).put("appProperties", JSONObject()
+                .put("relativePath", pathProperty("$path/") ?: JSONObject.NULL)))
+    }
+
+    /** Copies a backup inside its own account; Google copies it, nothing is downloaded. */
+    fun copy(token: String, media: LocalMedia, folderId: String, path: String, name: String) {
+        jsonRequest("$API/files/${fileId(media)}/copy?fields=id", "POST", token, JSONObject()
+            .put("name", name)
+            .put("parents", org.json.JSONArray().put(folderId))
+            .put("appProperties", JSONObject()
+                .put("relativePath", pathProperty("$path/") ?: JSONObject.NULL)
+                .put("dateAdded", media.dateAdded.toString())
+                .put("durationMs", media.durationMs.toString())))
+    }
+
+    /** All folders this app made, as id -> path under the backup folder [rootId]. */
+    private fun folderPaths(token: String, rootId: String): Map<String, String> {
+        val folders = mutableMapOf<String, Pair<String, String?>>()
+        val query = "mimeType = '$FOLDER_MIME' and trashed = false"
+        var page: String? = null
+        do {
+            val json = jsonRequest("$API/files?q=${q(query)}&pageSize=1000" +
+                "&fields=${q("nextPageToken,files(id,name,parents)")}" +
+                (page?.let { "&pageToken=${q(it)}" } ?: ""), "GET", token, null)
+            val files = json.optJSONArray("files")
+            for (i in 0 until (files?.length() ?: 0)) {
+                val file = files!!.getJSONObject(i)
+                folders[file.getString("id")] = file.optString("name") to
+                    file.optJSONArray("parents")?.optString(0)?.takeIf { it.isNotBlank() }
+            }
+            page = json.optString("nextPageToken").takeIf { it.isNotBlank() }
+        } while (page != null)
+        return FolderNavigation.treePaths(folders, rootId)
+    }
+
+    class AccountFiles(val items: List<LocalMedia>, val folders: Set<String>)
+
+    /** Every non-trashed photo and video My Player backed up, in any subfolder. */
+    fun list(token: String, account: String? = null): List<LocalMedia> =
+        listFiles(token, account).items
+
+    /**
+     * Backups plus folders of one account. A file's folder is where it is in Drive;
+     * files directly in the backup folder (old backups) use their recorded path.
+     */
+    fun listFiles(token: String, account: String? = null): AccountFiles {
+        val paths = folderPaths(token, folderId(token))
+        val fields = "nextPageToken,files(id,name,mimeType,size,createdTime,thumbnailLink,parents," +
             "appProperties,videoMediaMetadata(durationMillis))"
         val query = "mimeType != '$FOLDER_MIME' and trashed = false"
         val all = mutableListOf<LocalMedia>()
@@ -341,7 +405,9 @@ object CloudDrive {
                     durationMs = file.optJSONObject("videoMediaMetadata")
                         ?.optString("durationMillis")?.toLongOrNull()
                         ?: props?.optString("durationMs")?.toLongOrNull() ?: 0L,
-                    relativePath = props?.optString("relativePath").orEmpty(),
+                    relativePath = paths[file.optJSONArray("parents")?.optString(0).orEmpty()]
+                        ?.takeIf { it.isNotEmpty() }?.let { "$it/" }
+                        ?: props?.optString("relativePath").orEmpty(),
                     isVideo = isVideo,
                     thumbnailUrl = file.optString("thumbnailLink").takeIf { it.isNotBlank() },
                     cloudSourceKey = props?.optString("localKey")?.takeIf { it.isNotBlank() },
@@ -350,7 +416,7 @@ object CloudDrive {
             }
             page = json.optString("nextPageToken").takeIf { it.isNotBlank() }
         } while (page != null)
-        return all
+        return AccountFiles(all, paths.values.filter { it.isNotEmpty() }.toSet())
     }
 
     /** Same name and size, or the same MediaStore item, is treated as already backed up. */
@@ -422,7 +488,8 @@ object CloudDrive {
             .put("parents", org.json.JSONArray().put(folderId))
             .put("appProperties", JSONObject()
                 .put("localKey", media.key.take(120))
-                .put("relativePath", media.relativePath.take(100))
+                // put(null) leaves the key out.
+                .put("relativePath", pathProperty(media.relativePath))
                 .put("dateAdded", media.dateAdded.toString())
                 .put("durationMs", media.durationMs.toString()))
         val mime = media.mime.ifBlank { if (media.isVideo) "video/mp4" else "image/jpeg" }

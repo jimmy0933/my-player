@@ -63,4 +63,37 @@ class FolderNavigationTest {
         assertEquals("Pictures/LINE", FolderNavigation.normalize("Pictures\\LINE\\"))
         assertTrue(FolderNavigation.children(emptyList(), "").isEmpty())
     }
+
+    @Test
+    fun cloudFolderTreeBecomesPaths() {
+        val folders = mapOf(
+            "root" to ("MyPlayer 備份" to "drive"),
+            "c" to ("Camera" to "d"),
+            "d" to ("DCIM" to "root"),
+            "e" to ("旅行" to "root"),
+            "orphan" to ("x" to "elsewhere"),
+            "loop1" to ("a" to "loop2"),
+            "loop2" to ("b" to "loop1"))
+        org.junit.Assert.assertEquals(
+            mapOf("root" to "", "d" to "DCIM", "c" to "DCIM/Camera", "e" to "旅行"),
+            FolderNavigation.treePaths(folders, "root"))
+    }
+
+    @Test
+    fun emptyFoldersAreListedWithoutChangingCounts() {
+        val shown = FolderNavigation.children(
+            listOf("DCIM/Camera/"), "", listOf("DCIM", "DCIM/Camera", "旅行/2026"))
+        org.junit.Assert.assertEquals(
+            mapOf("DCIM" to 1, "旅行" to 0), shown.associate { it.path to it.mediaCount })
+        org.junit.Assert.assertEquals(listOf("旅行/2026"),
+            FolderNavigation.children(emptyList(), "旅行", listOf("旅行", "旅行/2026")).map { it.path })
+    }
+
+    @Test
+    fun freeNameKeepsExtension() {
+        val taken = setOf("a.mp4", "a (1).mp4", "noext")
+        org.junit.Assert.assertEquals("b.mp4", FolderNavigation.freeName("b.mp4", taken))
+        org.junit.Assert.assertEquals("a (2).mp4", FolderNavigation.freeName("a.mp4", taken))
+        org.junit.Assert.assertEquals("noext (1)", FolderNavigation.freeName("noext", taken))
+    }
 }
