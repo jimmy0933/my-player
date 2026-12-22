@@ -225,7 +225,13 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · move and download whole cloud folders
+          # My Player v$VERSION · copy whole cloud folders
+
+          - Cloud folders have 複製整個資料夾 in their ⋮ menu: files and
+            subfolders are copied by Google, in every account. Free space is
+            checked first, and copying again skips files already copied.
+
+          ## v1.1.53 · move and download whole cloud folders
 
           - Cloud folders have 移動整個資料夾 in their ⋮ menu: the folder moves with
             its files and subfolders, in every account. If the destination

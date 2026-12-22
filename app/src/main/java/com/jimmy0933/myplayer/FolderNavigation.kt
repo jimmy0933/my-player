@@ -84,6 +84,11 @@ object FolderNavigation {
         normalize(path.replace(Regex("[<>:\"|?*\\p{Cntrl}]"), "_").split('/')
             .joinToString("/") { it.trim() })
 
+    /** [path], or "path (1)", "path (2)"… if that folder is already in [taken]. */
+    fun freeFolder(path: String, taken: Set<String>): String =
+        if (path !in taken) path
+        else generateSequence(1) { it + 1 }.map { "$path ($it)" }.first { it !in taken }
+
     /** [name], or "name (1).ext", "name (2).ext"… if it is already in [taken]. */
     fun freeName(name: String, taken: Set<String>): String {
         if (name !in taken) return name

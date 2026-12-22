@@ -376,6 +376,11 @@ fun GalleryScreen(
                                 onFolderAction(shownFolder, if (cloudMode) "下載" else "備份") }
                         )
                         if (cloudMode) DropdownMenuItem(
+                            text = { Text("複製整個「${shownFolder.substringAfterLast('/')}」") },
+                            leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
+                            onClick = { menuOpen = false; onFolderAction(shownFolder, "複製") }
+                        )
+                        if (cloudMode) DropdownMenuItem(
                             text = { Text("移動整個「${shownFolder.substringAfterLast('/')}」") },
                             leadingIcon = { Icon(Icons.Default.DriveFileMove, null) },
                             onClick = { menuOpen = false; onFolderAction(shownFolder, "移動") }
@@ -662,6 +667,12 @@ fun GalleryScreen(
                                                     else Icons.Default.CloudUpload, null) },
                                                 onClick = { folderMenu = false
                                                     onFolderAction(entry.path, if (cloudMode) "下載" else "備份") }
+                                            )
+                                            if (cloudMode) DropdownMenuItem(
+                                                text = { Text("複製整個資料夾") },
+                                                leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
+                                                onClick = { folderMenu = false
+                                                    onFolderAction(entry.path, "複製") }
                                             )
                                             if (cloudMode) DropdownMenuItem(
                                                 text = { Text("移動整個資料夾") },
@@ -1066,7 +1077,7 @@ fun FolderDestinationDialog(
     folders: List<String>, operation: String, entries: List<LocalMedia>,
     /** Browse Google Drive folders ([folders]) instead of the phone's storage. */
     cloud: Boolean = false,
-    /** Set when a whole folder is moved: its path. The top level is then allowed too. */
+    /** Set when a whole folder is moved or copied: its path. The top level is then allowed too. */
     movedFolder: String? = null,
     onDismiss: () -> Unit, onApply: (String) -> Unit
 ) {
@@ -1124,7 +1135,7 @@ fun FolderDestinationDialog(
                 Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "取消", tint = Color.White) }
-                    Text(if (movedFolder != null) "移動「${movedFolder.substringAfterLast('/')}」到…"
+                    Text(if (movedFolder != null) "$operation「${movedFolder.substringAfterLast('/')}」到…"
                         else "${operation} ${entries.size} 個項目到…", color = Color.White,
                         fontWeight = FontWeight.SemiBold, fontSize = 18.sp,
                         modifier = Modifier.weight(1f), maxLines = 1)

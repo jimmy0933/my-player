@@ -386,6 +386,42 @@ object CloudDrive {
         return errors
     }
 
+    /**
+     * Copies folder [source] (path) with its files and subfolders to [destination]
+     * in one account. Files the destination already has (same name and size) are
+     * skipped, so running it again only copies what is missing. Returns one
+     * message per failed file; [onFile] is called after each file.
+     */
+    fun copyFolder(context: Context, account: String, source: String, destination: String,
+                   onFile: () -> Unit): List<String> {
+        val before = authed(context, account) { listFiles(it, account) }
+        val root = authed(context, account) { folderId(it) }
+        val cache = mutableMapOf<String, String>()
+        fun folder(path: String) = authed(context, account) { ensurePath(it, root, path, cache) }
+        before.folders.filter { FolderNavigation.isInside(it, source) }
+            .forEach { folder(FolderNavigation.rebase(it, source, destination)) }
+        val present = before.items.groupBy { FolderNavigation.normalize(it.relativePath) }
+            .mapValues { (_, files) -> files.map { it.name to it.size }.toMutableSet() }.toMutableMap()
+        val errors = mutableListOf<String>()
+        for (item in before.items.filter { FolderNavigation.isInside(it.relativePath, source) }) {
+            try {
+                val path = FolderNavigation.rebase(item.relativePath, source, destination)
+                val there = present.getOrPut(path) { mutableSetOf() }
+                if (item.name to item.size !in there) {
+                    val name = FolderNavigation.freeName(item.name, there.map { it.first }.toSet())
+                    val target = folder(path)
+                    authed(context, account) { copy(it, item, target, path, name) }
+                    there += name to item.size
+                }
+            } catch (e: Exception) {
+                AppLog.e("Cloud", "複製雲端檔案失敗：${item.name}", e)
+                errors += "${item.name}：${e.message ?: e.javaClass.simpleName}"
+            }
+            onFile()
+        }
+        return errors
+    }
+
     /** Copies a backup inside its own account; Google copies it, nothing is downloaded. */
     fun copy(token: String, media: LocalMedia, folderId: String, path: String, name: String) {
         jsonRequest("$API/files/${fileId(media)}/copy?fields=id", "POST", token, JSONObject()

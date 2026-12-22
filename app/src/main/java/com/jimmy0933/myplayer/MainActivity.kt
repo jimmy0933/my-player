@@ -152,7 +152,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     var cloudMedia by remember { mutableStateOf(emptyList<LocalMedia>()) }
     var cloudFolders by remember { mutableStateOf(emptySet<String>()) }
     // Move/copy inside Google Drive: "移動"/"複製" and the chosen backups.
-    var cloudFolderMove by remember { mutableStateOf<String?>(null) }
+    // Whole Drive folder waiting for a destination: "移動"/"複製" and its path.
+    var cloudFolderMove by remember { mutableStateOf<Pair<String, String>?>(null) }
     var cloudTransfer by remember { mutableStateOf<Pair<String, List<LocalMedia>>?>(null) }
     var cloudLoading by remember { mutableStateOf(false) }
     var cloudStatus by remember { mutableStateOf("") }
@@ -568,6 +569,66 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             loadCloud()
         }
     }
+    /** Copies Drive folder [source] with everything in it into [parent] ("" = top level). */
+    fun copyCloudFolder(source: String, parent: String) {
+        if (parent.isNotEmpty() && FolderNavigation.isInside(parent, source)) {
+            notice = "不能把資料夾複製到它自己裡面"; return
+        }
+        val plain = FolderNavigation.normalize("$parent/${source.substringAfterLast('/')}")
+        val samePlace = plain == source
+        // Next to the original the copy needs its own name; elsewhere a folder
+        // with the same name is filled up with what it is missing.
+        val destination = if (!samePlace) plain else {
+            val siblings = FolderNavigation.children(
+                cloudMedia.map { it.relativePath }, FolderNavigation.parent(source), cloudFolders)
+            FolderNavigation.freeFolder(source, siblings.map { it.path }.toSet() + source)
+        }
+        val inside = cloudMedia.filter { FolderNavigation.isInside(it.relativePath, source) }
+        withAccounts {
+            selected = emptySet()
+            val errors = mutableListOf<String>()
+            val full = withContext(Dispatchers.IO) {
+                val accounts = CloudDrive.accounts(context)
+                accounts.forEach { CloudDrive.tokenBlocking(context, it) }
+                val present = cloudMedia.filter { FolderNavigation.isInside(it.relativePath, destination) }
+                    .map { Triple(FolderNavigation.normalize(it.relativePath), it.name, it.size) }.toSet()
+                // Copies stay in their account, so each one needs room before anything starts.
+                val missing = inside.filter {
+                    Triple(FolderNavigation.rebase(it.relativePath, source, destination), it.name, it.size) !in present
+                }.groupBy { it.cloudAccount ?: accounts.first() }
+                missing.entries.firstOrNull { (account, files) ->
+                    files.sumOf { it.size } >
+                        CloudDrive.authed(context, account) { CloudDrive.quota(it, account) }.usable
+                }?.let { (account, files) -> account to files.sumOf { it.size } }
+            }
+            if (full != null) {
+                notice = "空間不足，未複製：${full.first} 需要 ${readableSize(full.second)}（另保留 1 GB）"
+                return@withAccounts
+            }
+            notice = "複製雲端資料夾中：${source.substringAfterLast('/')}（${inside.size} 個檔案），完成前請不要關閉 App"
+            withContext(Dispatchers.IO) {
+                var done = 0
+                CloudDrive.accounts(context).forEach { account ->
+                    try {
+                        errors += CloudDrive.copyFolder(context, account, source, destination) {
+                            done++
+                            cloudStatus = "複製資料夾中 $done/${maxOf(done, inside.size)}"
+                        }
+                    } catch (e: Exception) {
+                        AppLog.e("Cloud", "複製雲端資料夾 $source → $destination 失敗（$account）", e)
+                        errors += "$account：${e.message ?: e.javaClass.simpleName}"
+                    }
+                }
+            }
+            if (errors.isEmpty()) notice = "已複製雲端資料夾到：$destination"
+            else {
+                notice = if (samePlace) "資料夾沒有全部複製完成：$destination"
+                    else "資料夾沒有全部複製完成，再複製一次會略過已完成的"
+                operationErrors = errors
+            }
+            loadCloud()
+        }
+    }
     /** Downloads Drive folder [path]; folders without files are created on the phone too. */
     fun downloadCloudFolder(path: String) {
         val items = cloudMedia.filter { FolderNavigation.isInside(it.relativePath, path) }
@@ -899,7 +960,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 when {
                     kind == "備份" -> startBackup(gallery.filter(::inside))
                     kind == "下載" -> downloadCloudFolder(path)
-                    kind == "移動" -> cloudFolderMove = path
+                    kind == "移動" || kind == "複製" -> cloudFolderMove = kind to path
                     browserMode == "雲端" -> {
                         cloudTrashFolder = path
                         cloudTrashItems = cloudMedia.filter(::inside)
@@ -1022,18 +1083,18 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     }
 
 
-    cloudFolderMove?.let { source ->
+    cloudFolderMove?.let { (kind, source) ->
         FolderDestinationDialog(
             folders = (cloudFolders + cloudMedia.map { FolderNavigation.normalize(it.relativePath) })
                 .filter { it.isNotEmpty() && !FolderNavigation.isInside(it, source) },
-            operation = "移動",
+            operation = kind,
             entries = emptyList(),
             cloud = true,
             movedFolder = source,
             onDismiss = { cloudFolderMove = null },
             onApply = { target ->
                 cloudFolderMove = null
-                moveCloudFolder(source, target)
+                if (kind == "複製") copyCloudFolder(source, target) else moveCloudFolder(source, target)
             }
         )
     }

@@ -106,4 +106,11 @@ class FolderNavigationTest {
         org.junit.Assert.assertEquals("旅行/2026_12_ 東京",
             FolderNavigation.storable("/旅行 / 2026:12? 東京 "))
     }
+
+    @Test
+    fun copiedFolderGetsFreeName() {
+        val taken = setOf("A/v1.2", "A/v1.2 (1)")
+        org.junit.Assert.assertEquals("A/v1.2 (2)", FolderNavigation.freeFolder("A/v1.2", taken))
+        org.junit.Assert.assertEquals("B/v1.2", FolderNavigation.freeFolder("B/v1.2", taken))
+    }
 }
