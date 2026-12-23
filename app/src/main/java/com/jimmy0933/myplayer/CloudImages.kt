@@ -4,6 +4,7 @@ import android.content.Context
 import coil.ImageLoader
 import coil.request.ImageRequest
 import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 
 /**
  * Image loading for Drive photos. Google answers with no-cache headers, so the
@@ -15,18 +16,39 @@ object CloudImages {
     private const val ACCOUNT_HEADER = "X-MyPlayer-Account"
     @Volatile private var loader: ImageLoader? = null
 
+    /** Shared HTTP client. Pings find a dead connection soon after Wi-Fi/mobile changes. */
+    val http: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .pingInterval(10, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /** The video on screen is still filling its buffer: preloading must wait. */
+    @Volatile var playerBusy = false
+
     fun loader(context: Context): ImageLoader = loader ?: synchronized(this) {
         loader ?: run {
             val app = context.applicationContext
-            val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val client = http.newBuilder().addInterceptor { chain ->
                 val original = chain.request()
                 val account = original.header(ACCOUNT_HEADER)
                     ?: return@addInterceptor chain.proceed(original)
                 val token = runCatching { CloudDrive.tokenBlocking(app, account) }.getOrNull()
                     ?: CloudDrive.cachedToken(account)
-                chain.proceed(original.newBuilder().removeHeader(ACCOUNT_HEADER).apply {
-                    if (token != null) header("Authorization", "Bearer $token")
-                }.build())
+                fun send(value: String?) = chain.proceed(
+                    original.newBuilder().removeHeader(ACCOUNT_HEADER).apply {
+                        if (value != null) header("Authorization", "Bearer $value")
+                    }.build())
+                val response = send(token)
+                if (response.code != 401 || token == null) return@addInterceptor response
+                // Rejected token: get a new one and try once more.
+                CloudDrive.forgetToken(token)
+                val renewed = runCatching { CloudDrive.tokenBlocking(app, account) }.getOrNull()
+                    ?: return@addInterceptor response
+                response.close()
+                send(renewed)
             }.build()
             ImageLoader.Builder(app)
                 .okHttpClient(client)

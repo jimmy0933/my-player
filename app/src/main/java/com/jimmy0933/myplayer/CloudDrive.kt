@@ -7,7 +7,6 @@ import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -182,7 +181,9 @@ object CloudDrive {
     data class Listing(val items: List<LocalMedia>, val needAuth: List<CloudAuthRequired>,
                        val errors: List<String>,
                        /** Every Drive folder under the backup folder, empty ones included. */
-                       val folders: Set<String> = emptySet())
+                       val folders: Set<String> = emptySet(),
+                       /** Accounts that could not be read this time. */
+                       val unread: Set<String> = emptySet())
 
     /** All backups of every account, merged. Accounts needing consent are reported. */
     fun listAll(context: Context): Listing {
@@ -190,6 +191,7 @@ object CloudDrive {
         val folders = mutableSetOf<String>()
         val needAuth = mutableListOf<CloudAuthRequired>()
         val errors = mutableListOf<String>()
+        val unread = mutableSetOf<String>()
         val accounts = accounts(context)
         if (accounts.isEmpty()) return Listing(emptyList(), emptyList(), emptyList())
         // Accounts are read at the same time: the cloud tab waits for the
@@ -205,6 +207,7 @@ object CloudDrive {
                     items += files.items
                     folders += files.folders
                 } catch (wrapped: java.util.concurrent.ExecutionException) {
+                    unread += account
                     when (val e = wrapped.cause ?: wrapped) {
                         is CloudAuthRequired -> needAuth += e
                         else -> {
@@ -217,7 +220,7 @@ object CloudDrive {
         } finally {
             pool.shutdown()
         }
-        return Listing(items.sortedByDescending { it.dateAdded }, needAuth, errors, folders)
+        return Listing(items.sortedByDescending { it.dateAdded }, needAuth, errors, folders, unread)
     }
 
     fun streamUrl(fileId: String): Uri = Uri.parse("$API/files/$fileId?alt=media")
@@ -259,7 +262,28 @@ object CloudDrive {
 
     private fun q(value: String) = URLEncoder.encode(value, "UTF-8")
 
+    /**
+     * A small Drive request. Short network drops and "busy" answers are tried
+     * again, so one hiccup does not hide a whole account. POST creates something
+     * new, so it is repeated only when Google refused it for being too many.
+     */
     private fun jsonRequest(url: String, method: String, token: String, body: JSONObject?): JSONObject {
+        var tries = 0
+        while (true) {
+            try {
+                return jsonRequestOnce(url, method, token, body)
+            } catch (e: IOException) {
+                val again = when {
+                    e is DriveHttpException -> e.temporary && (method != "POST" || e.code in 400..499)
+                    else -> method != "POST"
+                }
+                if (!again || ++tries > 2) throw e
+                Thread.sleep(1_000L * tries)
+            }
+        }
+    }
+
+    private fun jsonRequestOnce(url: String, method: String, token: String, body: JSONObject?): JSONObject {
         val connection = open(url, method, token)
         try {
             if (body != null) {
@@ -695,20 +719,22 @@ object CloudDrive {
             AppLog.w("CloudDrive", "${media.name} 已上傳，但 Google 沒有回傳檢查碼，未核對內容")
             return
         }
-        val digest = java.security.MessageDigest.getInstance("MD5")
-        openAt(context, media, 0L).use { input ->
-            val buffer = ByteArray(1024 * 1024)
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                digest.update(buffer, 0, read)
-            }
-        }
-        val local = digest.digest().joinToString("") { "%02x".format(it) }
+        val local = openAt(context, media, 0L).use(::md5)
         if (local.equals(remote, ignoreCase = true)) return
         UploadSessions.remove(context, media.key)
         jsonRequest("$API/files/$id?fields=id", "PATCH", tokenProvider(), JSONObject().put("trashed", true))
         throw IOException("上傳後內容核對不符，已移除並會重新上傳")
+    }
+
+    private fun md5(input: InputStream): String {
+        val digest = java.security.MessageDigest.getInstance("MD5")
+        val buffer = ByteArray(1024 * 1024)
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            digest.update(buffer, 0, read)
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun openAt(context: Context, media: LocalMedia, offset: Long): InputStream {
@@ -762,7 +788,9 @@ object CloudDrive {
     ): Uri {
         val resolver = context.contentResolver
         val restoreTo = restoreFolder(media)
-        if (!MediaOperations.isNativeFolder(restoreTo, media.isVideo)) {
+        // Direct file access lets an interrupted download continue; without that
+        // permission the media library is the only way in.
+        if (MediaOperations.hasAllFilesAccess() || !MediaOperations.isNativeFolder(restoreTo, media.isVideo)) {
             return downloadToFile(context, media, token, restoreTo, onProgress)
         }
         val folder = "$restoreTo/"
@@ -790,21 +818,61 @@ object CloudDrive {
         }
     }
 
-    /** Outside media folders (needs all-files access): write the file, then index it. */
+    private const val PARTS = "cloud_restore_parts"
+
+    /** Deletes half-downloaded files (the user cancelled the downloads). */
+    fun discardPartialDownloads(context: Context) {
+        QueueStore.read(context, PARTS).forEach { java.io.File(it).delete() }
+        QueueStore.clear(context, PARTS)
+    }
+
+    /**
+     * Needs all-files access. Writes a hidden ".part" file next to the target; after
+     * an interruption the next run continues it. It gets its real name only when
+     * it is complete and matches Google's checksum.
+     */
     private fun downloadToFile(
         context: Context, media: LocalMedia, token: String, folder: String,
         onProgress: (Long, Long) -> Unit
     ): Uri {
         val dir = java.io.File(MediaOperations.storageRoot(), folder)
         if (!dir.isDirectory && !dir.mkdirs()) throw IOException("無法建立資料夾 $folder")
-        val file = MediaOperations.freeName(dir, media.name)
+        val part = java.io.File(dir, ".${fileId(media)}.part")
+        QueueStore.add(context, PARTS, listOf(part.path))
+        fun discard() {
+            part.delete()
+            QueueStore.remove(context, PARTS, listOf(part.path))
+        }
+        if (media.size <= 0 || part.length() > media.size) part.delete()
+        val have = part.length()
+        if (have > 0) AppLog.i("CloudDrive",
+            "${media.name} 從 ${readableSize(have)} / ${readableSize(media.size)} 接續下載")
+        if (dir.usableSpace < media.size - have + 50L * 1024 * 1024)
+            throw IllegalStateException("手機空間不足，需要 ${readableSize(media.size - have)}")
         try {
-            file.outputStream().use { output -> copyFromDrive(context, media, token, output, onProgress) }
-        } catch (e: Exception) {
-            file.delete()
+            java.io.FileOutputStream(part, true).use { output ->
+                copyFromDrive(context, media, token, output, onProgress, have)
+            }
+        } catch (e: DriveHttpException) {
+            if (e.code == 404) discard()
             throw e
         }
-        android.media.MediaScannerConnection.scanFile(context, arrayOf(file.path), null, null)
+        val expected = authed(context, media.cloudAccount ?: accounts(context).first()) {
+            jsonRequest("$API/files/${fileId(media)}?fields=md5Checksum", "GET", it, null)
+        }.optString("md5Checksum")
+        if (expected.isNotEmpty() && !part.inputStream().use(::md5).equals(expected, ignoreCase = true)) {
+            discard()
+            throw IOException("下載後內容核對不符，會重新下載")
+        }
+        val file = MediaOperations.freeName(dir, media.name)
+        if (!part.renameTo(file)) throw IOException("無法完成檔案 ${media.name}")
+        QueueStore.remove(context, PARTS, listOf(part.path))
+        // Wait until Android has indexed it, so the gallery shows it right away.
+        val scanned = java.util.concurrent.CountDownLatch(1)
+        android.media.MediaScannerConnection.scanFile(context, arrayOf(file.path), null) { _, _ ->
+            scanned.countDown()
+        }
+        scanned.await(10, TimeUnit.SECONDS)
         return Uri.fromFile(file)
     }
 
@@ -817,14 +885,18 @@ object CloudDrive {
      */
     private fun copyFromDrive(
         context: Context, media: LocalMedia, firstToken: String,
-        output: java.io.OutputStream, onProgress: (Long, Long) -> Unit
+        output: java.io.OutputStream, onProgress: (Long, Long) -> Unit,
+        /** Bytes already in [output] from an earlier run. */
+        start: Long = 0L
     ) {
+        if (start > 0 && start == media.size) return
         var token = firstToken
-        var received = 0L
+        var received = start
         var total = media.size
         var failures = 0
         val buffer = ByteArray(256 * 1024)
         while (true) {
+            val before = received
             try {
                 val connection = open(media.uri.toString(), "GET", token)
                 try {
@@ -851,7 +923,9 @@ object CloudDrive {
             } catch (e: IOException) {
                 if (e is java.io.InterruptedIOException && e.message == "已取消") throw e
                 val expired = e is DriveHttpException && e.code == 401
-                if ((e is DriveHttpException && !expired) || ++failures > DOWNLOAD_RETRIES) throw e
+                // Only failures in a row count; a long file may see many in total.
+                if (received > before) failures = 0
+                if ((e is DriveHttpException && !expired && !e.temporary) || ++failures > DOWNLOAD_RETRIES) throw e
                 AppLog.w("CloudDrive", "${media.name} 下載中斷（${e.message}），從 $received 繼續，第 $failures 次")
                 if (expired) {
                     forgetToken(token)
@@ -880,12 +954,11 @@ object CloudDrive {
 
     /** Authorized Drive HTTP source behind the shared disk cache. */
     @OptIn(UnstableApi::class)
-    private fun cacheFactory(context: Context, media: LocalMedia):
+    private fun cacheFactory(context: Context, media: LocalMedia, client: okhttp3.OkHttpClient):
             androidx.media3.datasource.cache.CacheDataSource.Factory {
-        val http = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(20_000)
+        // OkHttp uses HTTP/2: a seek ends one request and starts the next on the
+        // same connection instead of connecting to Google again.
+        val http = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(client)
         val authorized = ResolvingDataSource.Factory(http) { spec ->
             // tokenFor returns the remembered token without a Play services call
             // while it is fresh, so this only waits when the token must be renewed.
@@ -911,7 +984,7 @@ object CloudDrive {
     fun prefetchVideo(context: Context, media: LocalMedia) {
         // Unknown size: an open-ended range would download the whole video.
         if (!isCloud(media) || !media.isVideo || media.size <= 0) return
-        val source = cacheFactory(context, media).createDataSource()
+        val source = cacheFactory(context, media, CloudImages.http).createDataSource()
         val head = 4L * 1024 * 1024
         val tail = 1L * 1024 * 1024
         val ranges = buildList {
@@ -925,6 +998,25 @@ object CloudDrive {
         }
     }
 
+    /** Retries up to 8 times; a token Google rejected is replaced before the retry. */
+    @OptIn(UnstableApi::class)
+    private object StreamErrors :
+        androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(8) {
+        override fun getRetryDelayMsFor(
+            loadErrorInfo: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
+        ): Long {
+            val refused = generateSequence<Throwable>(loadErrorInfo.exception) { it.cause }
+                .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
+                .firstOrNull()
+            if (refused?.responseCode == 401) {
+                AppLog.w("Player", "播放中權杖被拒絕（401），重新取得")
+                forgetToken(refused.dataSpec.httpRequestHeaders["Authorization"].orEmpty()
+                    .removePrefix("Bearer "))
+            }
+            return super.getRetryDelayMsFor(loadErrorInfo)
+        }
+    }
+
     /**
      * ExoPlayer for Drive streaming: sends a Google token with every request,
      * keeps watched parts in a disk cache (seeking back or replaying needs no
@@ -934,20 +1026,24 @@ object CloudDrive {
     @OptIn(UnstableApi::class)
     fun newPlayer(context: Context, media: LocalMedia): ExoPlayer {
         if (!isCloud(media)) return ExoPlayer.Builder(context).build()
-        val cached = cacheFactory(context, media)
+        // Its own connection: requests sharing one also share its receive window,
+        // so a paused video with a full buffer would hold up everything else.
+        val cached = cacheFactory(context, media, CloudImages.http.newBuilder()
+            .connectionPool(okhttp3.ConnectionPool(1, 1, TimeUnit.MINUTES)).build())
         val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ 30_000,
                 /* maxBufferMs = */ 120_000,
                 /* bufferForPlaybackMs = */ 1_500,
                 /* bufferForPlaybackAfterRebufferMs = */ 4_000)
-            .setPrioritizeTimeOverSizeThresholds(true)
+            // High-bitrate 4K would need hundreds of MB for 30 s: memory comes first.
+            .setTargetBufferBytes(PlayerMath.streamBufferBytes(Runtime.getRuntime().maxMemory()))
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
         return ExoPlayer.Builder(context)
             .setMediaSourceFactory(DefaultMediaSourceFactory(cached)
                 // Retry a failed network read several times before reporting an error.
-                .setLoadErrorHandlingPolicy(
-                    androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(8)))
+                .setLoadErrorHandlingPolicy(StreamErrors))
             .setLoadControl(loadControl)
             .build()
     }

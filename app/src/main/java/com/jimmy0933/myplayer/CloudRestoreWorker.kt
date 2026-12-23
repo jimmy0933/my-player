@@ -7,16 +7,21 @@ import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 
 /**
  * Downloads chosen Google Drive backups back to the device in the background,
@@ -57,16 +62,36 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
         fun cancel(context: Context) {
             QueueStore.clear(context, QUEUE)
             WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
+            CloudDrive.discardPartialDownloads(context)
         }
 
         fun enqueue(context: Context, items: List<LocalMedia>) {
             QueueStore.add(context, QUEUE, items.map(::encode))
+            resume(context)
+        }
+
+        /** True while a run is really working in this process. */
+        @Volatile private var active = false
+        private val running = Mutex()
+        private const val MAX_ATTEMPTS = 8
+
+        /** Unfinished downloads that no run is handling; blocking, call on IO. */
+        fun stalled(context: Context): Boolean = QueueStore.read(context, QUEUE).isNotEmpty() && runCatching {
+            WorkManager.getInstance(context).getWorkInfosForUniqueWork(WORK_NAME).get()
+        }.getOrDefault(emptyList()).none {
+            it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.CANCELLED
+        }
+
+        /** Continues the queue now, also when a retry is still waiting for its delay. */
+        fun resume(context: Context) {
             val request = OneTimeWorkRequestBuilder<CloudRestoreWorker>()
                 .setConstraints(Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .setBackoffCriteria(BackoffPolicy.LINEAR, 1, TimeUnit.MINUTES)
                 .build()
             WorkManager.getInstance(context)
-                .enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+                .enqueueUniqueWork(WORK_NAME, if (active) ExistingWorkPolicy.APPEND_OR_REPLACE
+                    else ExistingWorkPolicy.REPLACE, request)
         }
     }
 
@@ -95,7 +120,13 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
         else ForegroundInfo(NOTIFICATION_ID, built)
     }
 
-    override suspend fun doWork(): Result {
+    // One run at a time: a stopped run may still be finishing its last read.
+    override suspend fun doWork(): Result = running.withLock {
+        active = true
+        try { download() } finally { active = false }
+    }
+
+    private suspend fun download(): Result {
         val context = applicationContext
         AppLog.init(context)
         AppLog.i(javaClass.simpleName, "開始（第 ${runAttemptCount + 1} 次）")
@@ -105,10 +136,12 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
         var skipped = 0
         var failed = 0
         var lastError = ""
+        var temporary = 0 // failures worth another automatic try
+        var inARow = 0
         val attempted = mutableSetOf<String>()
         var total = 0
         // Also picks up downloads requested while this run was in progress.
-        while (!isStopped) {
+        while (!isStopped && inARow < 3) {
         val queued = QueueStore.read(context, QUEUE) - attempted
         if (queued.isEmpty()) break
         attempted += queued
@@ -118,7 +151,7 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
         total += items.size
         val local = MediaLibrary.load(context)
         for ((index, pair) in items.withIndex()) {
-            if (isStopped) break
+            if (isStopped || inARow >= 3) break
             val (raw, item) = pair
             val exists = CloudDrive.existsLocally(item, local)
             if (exists) AppLog.i(javaClass.simpleName,
@@ -152,15 +185,21 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
                         }
                     }
                     done++
+                    inARow = 0
                 } catch (e: CloudAuthRequired) {
                     AppLog.w(javaClass.simpleName, "帳號 ${e.account} 需要重新連結，暫停下載（佇列保留）")
                     return Result.failure(workDataOf(
                         CloudBackupWorker.DONE to done, CloudBackupWorker.SKIPPED to skipped,
                         CloudBackupWorker.FAILED to failed, CloudBackupWorker.TOTAL to total,
                         CloudBackupWorker.ERROR to
-                            "需要重新連結 Google 帳號，連結後再按下載即可從中斷處繼續"))
+                            "需要重新連結 Google 帳號，連結後會自動從中斷處繼續"))
                 } catch (e: Exception) {
+                    if (isStopped) break // interrupted, not failed: the next run continues it
                     failed++
+                    if (e is java.io.IOException &&
+                        (e !is DriveHttpException || e.temporary || e.code == 401)) { temporary++; inARow++ }
+                    // Deleted in the cloud meanwhile: trying again cannot help.
+                    if (e is DriveHttpException && e.code == 404) QueueStore.remove(context, QUEUE, listOf(raw))
                     AppLog.e(javaClass.simpleName, "${item.name} 失敗（${item.size} bytes, ${item.relativePath}）", e)
                     lastError = "${item.name}：${e.message ?: e.javaClass.simpleName}"
                     continue
@@ -174,6 +213,15 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
             CloudBackupWorker.FAILED to failed, CloudBackupWorker.TOTAL to total,
             CloudBackupWorker.ERROR to lastError)
         AppLog.i(javaClass.simpleName, "結束：成功 $done，略過 $skipped，失敗 $failed / $total")
-        return if (failed > 0) Result.failure(output) else Result.success(output)
+        if (isStopped) {
+            AppLog.w(javaClass.simpleName, "下載被中止" +
+                (if (Build.VERSION.SDK_INT >= 31) "（原因代碼 $stopReason）" else "") + "，未完成的保留在佇列")
+            return Result.retry()
+        }
+        return when {
+            failed == 0 -> Result.success(output)
+            temporary > 0 && (done > 0 || runAttemptCount < MAX_ATTEMPTS) -> Result.retry()
+            else -> Result.failure(output)
+        }
     }
 }

@@ -82,6 +82,10 @@ object MediaLibrary {
 }
 
 object PlayerMath {
+    /** Memory for streamed video: a quarter of the app's heap, 48–160 MB. */
+    fun streamBufferBytes(maxHeap: Long): Int =
+        (maxHeap / 4).coerceIn(48L * 1024 * 1024, 160L * 1024 * 1024).toInt()
+
     fun durationLabel(milliseconds: Long): String {
         val seconds = milliseconds.coerceAtLeast(0) / 1000
         return if (seconds >= 3600)

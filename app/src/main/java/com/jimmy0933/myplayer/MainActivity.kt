@@ -96,7 +96,9 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     var notice by remember { mutableStateOf("本機離線播放 · 影片與照片不會上傳") }
     // Restore the previously browsed tab and folder on the next app launch.
     var typeFilter by remember { mutableStateOf(prefs.getString("gallery_type", "全部") ?: "全部") }
-    var browserMode by remember { mutableStateOf(prefs.getString("gallery_mode", "資料夾") ?: "資料夾") }
+    var browserMode by remember { mutableStateOf(
+        // The 收藏 tab no longer exists; someone who left the app there starts in 資料夾.
+        prefs.getString("gallery_mode", "資料夾")?.takeIf { it != "收藏" } ?: "資料夾") }
     var folder by remember { mutableStateOf(
         FolderNavigation.normalize(prefs.getString("gallery_folder", "") ?: "")
     ) }
@@ -149,6 +151,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     }
 
     // Optional Google Drive backup (drive.file scope: only files this app uploaded).
+    // The list was read completely since the app started (not only from the saved copy).
+    var cloudFresh by remember { mutableStateOf(false) }
     var cloudMedia by remember { mutableStateOf(emptyList<LocalMedia>()) }
     // Result of 檢查備份: what was checked, how many files, which are not in the cloud.
     var backupCheck by remember { mutableStateOf<Triple<String, Int, List<LocalMedia>>?>(null) }
@@ -234,7 +238,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
         onDispose { activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     }
-    val visible = remember(gallery, cloudMedia, cloudFolder, typeFilter, browserMode, folder, search, sort, favorites) {
+    val visible = remember(gallery, cloudMedia, cloudFolder, typeFilter, browserMode, folder, search, sort) {
         (if (browserMode == "雲端") cloudMedia else gallery).filter { item ->
             val isType = when (typeFilter) {
                 "影片" -> item.isVideo
@@ -247,11 +251,10 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 "雲端" -> search.isNotBlank() || FolderNavigation.isDirect(item.relativePath, cloudFolder)
                 else -> true
             }
-            val isFavorite = browserMode != "收藏" || item.key in favorites
             val isSearch = search.isBlank() ||
                 item.name.contains(search, ignoreCase = true) ||
                 item.relativePath.contains(search, ignoreCase = true)
-            isType && isFolder && isFavorite && isSearch
+            isType && isFolder && isSearch
         }.let { entries ->
             when (sort) {
                 "名稱" -> entries.sortedBy { it.name.lowercase() }
@@ -279,6 +282,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                     // A backup paused for this reconnect goes on by itself.
                     scope.launch(Dispatchers.IO) {
                         if (CloudBackupWorker.stalled(context)) CloudBackupWorker.resume(context)
+                        if (CloudRestoreWorker.stalled(context)) CloudRestoreWorker.resume(context)
                     }
                 }
                 .onFailure {
@@ -374,8 +378,15 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         withAccounts {
             cloudLoading = true
             val listing = withContext(Dispatchers.IO) { CloudDrive.listAll(context) }
-            cloudMedia = listing.items
-            cloudFolders = listing.folders
+            // An account that cannot be read right now keeps its last known files.
+            val kept = cloudMedia.filter { it.cloudAccount in listing.unread }
+            cloudMedia = if (kept.isEmpty()) listing.items
+                else (listing.items + kept).sortedByDescending { it.dateAdded }
+            cloudFolders = if (listing.unread.isEmpty()) listing.folders else cloudFolders + listing.folders
+            cloudFresh = listing.unread.isEmpty()
+            val items = cloudMedia
+            val folders = cloudFolders
+            scope.launch(Dispatchers.IO) { CloudListCache.save(context, items, folders) }
             val accounts = CloudDrive.accounts(context).size
             cloudStatus = "Google 雲端 · ${cloudMedia.size} 個備份 · $accounts 個帳號" +
                 if (listing.needAuth.isNotEmpty()) " · ${listing.needAuth.size} 個需重新連結" else ""
@@ -471,7 +482,11 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         }
     }
     LaunchedEffect(browserMode) {
-        if (browserMode == "雲端" && cloudMedia.isEmpty() && !cloudLoading) loadCloud()
+        if (browserMode == "雲端" && !cloudFresh && !cloudLoading) {
+            if (cloudMedia.isEmpty()) withContext(Dispatchers.IO) { CloudListCache.load(context) }
+                ?.let { (items, folders) -> cloudMedia = items; cloudFolders = folders }
+            loadCloud()
+        }
     }
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()) { }
@@ -514,6 +529,10 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     LaunchedEffect(Unit) {
         if (openedExternally) return@LaunchedEffect
         if (withContext(Dispatchers.IO) { CloudBackupWorker.stalled(context) }) resumeBackup(quiet = true)
+        if (withContext(Dispatchers.IO) { CloudRestoreWorker.stalled(context) }) {
+            CloudRestoreWorker.resume(context)
+            notice = "繼續未完成的下載"
+        }
     }
     fun checkBackup(scopeName: String, items: List<LocalMedia>) {
         if (items.isEmpty()) { notice = "這裡沒有本機照片或影片"; return }
@@ -884,6 +903,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         delay(1_500)
         withContext(Dispatchers.IO) {
             for (item in neighbors) {
+                // The video on screen gets the whole connection until it has a reserve.
+                while (isActive && CloudImages.playerBusy) delay(500)
                 if (!isActive) break
                 runCatching { CloudImages.prefetch(context, item) }
                     .onFailure { AppLog.w("Prefetch", "預先載入失敗：${item.name}：${it.message}") }

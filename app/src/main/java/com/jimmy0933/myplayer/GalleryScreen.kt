@@ -143,7 +143,6 @@ fun GalleryScreen(
     }
     val activeTab = when (browserMode) {
         "資料夾" -> "資料夾"
-        "收藏" -> "收藏"
         "雲端" -> "雲端"
         else -> typeFilter
     }
@@ -496,12 +495,12 @@ fun GalleryScreen(
             horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            for (choice in listOf("全部", "影片", "照片", "資料夾", "收藏", "雲端")) {
+            for (choice in listOf("雲端", "全部", "影片", "照片", "資料夾")) {
                 FilterChip(
                     selected = activeTab == choice,
                     onClick = {
                         when (choice) {
-                            "資料夾", "收藏", "雲端" -> {
+                            "資料夾", "雲端" -> {
                                 onType("全部")
                                 onMode(choice)
                                 onFolder("")

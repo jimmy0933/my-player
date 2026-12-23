@@ -225,7 +225,22 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · cloud accounts are easier to reach
+          # My Player v$VERSION · smoother cloud playback, downloads that continue
+
+          - Seeking in a cloud video reuses the connection to Google.
+          - High-bitrate cloud videos no longer buffer more than memory allows.
+          - After a lost connection the video goes on by itself; tapping play
+            after an error works. A spinner and the downloaded part of the
+            timeline show what is happening.
+          - Neighbouring videos are preloaded only when the current one has
+            enough buffered.
+          - Interrupted downloads continue where they stopped (with all-files
+            access), retry automatically and are compared with Google's checksum.
+          - The cloud tab shows the last known list at once, and an account that
+            cannot be read for a moment no longer disappears from it.
+          - The 雲端 tab is first; the 收藏 tab is gone.
+
+          ## v1.1.56 · cloud accounts are easier to reach
 
           - 設定 and 雲端帳號管理 are now the first two entries of the ⋮ menu,
             on every tab.

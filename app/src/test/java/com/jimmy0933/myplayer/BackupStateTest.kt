@@ -34,4 +34,12 @@ class BackupStateTest {
         assertFalse(DriveHttpException(403, "storageQuotaExceeded", "").temporary)
         assertFalse(DriveHttpException(404, "notFound", "").temporary)
     }
+
+    @Test
+    fun streamBufferFitsTheHeap() {
+        val mb = 1024L * 1024
+        org.junit.Assert.assertEquals(128 * mb, PlayerMath.streamBufferBytes(512 * mb).toLong())
+        org.junit.Assert.assertEquals(48 * mb, PlayerMath.streamBufferBytes(128 * mb).toLong())
+        org.junit.Assert.assertEquals(160 * mb, PlayerMath.streamBufferBytes(Long.MAX_VALUE).toLong())
+    }
 }

@@ -82,6 +82,8 @@ fun ViewerScreen(
         // Drive backups stream with a Google token; local files play as before.
         if (media.isVideo) CloudDrive.newPlayer(context, media) else null
     }
+    // Shown over a cloud video while it cannot play; null = nothing wrong.
+    var streamProblem by remember(media.key) { mutableStateOf<String?>(null) }
     DisposableEffect(player, media.key) {
         // Pending reconnect after a network error; cancelled with the player.
         var recoverJob: Job? = null
@@ -97,17 +99,28 @@ fun ViewerScreen(
                         " code=${error.errorCodeName}", error)
                     // Network trouble while streaming a Drive video (codes 2000-2999):
                     // reconnect from the same position instead of stopping for good.
-                    if (CloudDrive.isCloud(media) && error.errorCode in 2000..2999 && recoveries < 3) {
+                    // A lost connection may need a while; a refusal by Google (2004) will not
+                    // get better by asking often.
+                    val limit = if (error.errorCode ==
+                        androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) 3 else 20
+                    val cloud = CloudDrive.isCloud(media)
+                    if (cloud) streamProblem = "播放失敗，點畫面中央重試"
+                    if (cloud && error.errorCode in 2000..2999 && recoveries < limit) {
                         recoveries++
+                        streamProblem = "連線中斷，正在重新連線…"
                         val player = this@apply
                         recoverJob?.cancel()
                         recoverJob = scope.launch {
-                            delay(1_500L * recoveries)
+                            delay((1_500L * recoveries).coerceAtMost(10_000L))
+                            while (!isOnline(context)) delay(1_000L)
                             AppLog.i("Player", "重新連線播放（第 $recoveries 次）：${media.name}")
-                            player.prepare()
-                            player.playWhenReady = true
+                            // Keeps playWhenReady: a video paused meanwhile stays paused.
+                            if (player.playbackState == Player.STATE_IDLE) player.prepare()
                         }
                     }
+                }
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_READY) streamProblem = null
                 }
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     if (isPlaying) recoveries = 0
@@ -170,6 +183,8 @@ fun ViewerScreen(
     var translation by remember(media.key) { mutableStateOf(Offset.Zero) }
     var currentMs by remember(media.key) { mutableLongStateOf(0L) }
     var playing by remember(media.key) { mutableStateOf(media.isVideo) }
+    var bufferedMs by remember(media.key) { mutableLongStateOf(0L) }
+    var buffering by remember(media.key) { mutableStateOf(false) }
     var controlsVisible by remember(media.key) { mutableStateOf(true) }
     var switchHint by remember { mutableStateOf<Int?>(null) }
     var previewMenuOpen by remember(media.key) { mutableStateOf(false) }
@@ -182,7 +197,11 @@ fun ViewerScreen(
     fun showControls() { controlsVisible = true; interaction++ }
     fun togglePlayback() {
         if (player != null) {
-            if (player.isPlaying) player.pause() else {
+            // While buffering, isPlaying is false although the video is meant to play.
+            if (player.isPlaying || (player.playWhenReady &&
+                    player.playbackState == Player.STATE_BUFFERING)) player.pause() else {
+                // After an error the player is idle and needs prepare() to go on.
+                if (player.playbackState == Player.STATE_IDLE) player.prepare()
                 if (player.duration > 0 && player.currentPosition >= player.duration - 250)
                     player.seekTo(0)
                 player.play()
@@ -192,14 +211,26 @@ fun ViewerScreen(
         }
     }
     DisposableEffect(media.key) {
-        onDispose { pendingTap?.cancel() }
+        onDispose { pendingTap?.cancel(); CloudImages.playerBusy = false }
     }
     var hasReportedPlayback by remember(media.key) { mutableStateOf(false) }
     // True while the timeline is being dragged or the video swiped to seek.
     var scrubbing by remember(media.key) { mutableStateOf(false) }
     LaunchedEffect(player, media.key) {
         var lastSavedPosition = -1L
+        var bufferingPolls = 0
+        val cloudVideo = CloudDrive.isCloud(media)
         while (isActive && player != null) {
+            if (cloudVideo) {
+                val end = player.duration
+                bufferedMs = player.bufferedPosition.coerceAtLeast(0L)
+                bufferingPolls = if (player.playbackState == Player.STATE_BUFFERING &&
+                    player.playWhenReady) bufferingPolls + 1 else 0
+                buffering = bufferingPolls >= 2 // short waits show no spinner
+                CloudImages.playerBusy = player.playWhenReady && (player.playbackState == Player.STATE_BUFFERING ||
+                    player.isLoading && player.totalBufferedDuration < 15_000L &&
+                    (end <= 0L || bufferedMs < end - 1_000L))
+            }
             // While dragging, the bar follows the finger, not the last seek.
             if (!scrubbing) currentMs = player.currentPosition.coerceAtLeast(0L)
             playing = player.isPlaying
@@ -448,6 +479,18 @@ fun ViewerScreen(
                 }
             }
         })
+        if (media.isVideo && (buffering || streamProblem != null)) {
+            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (streamProblem?.startsWith("播放失敗") != true)
+                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(40.dp))
+                streamProblem?.let {
+                    Text(it, color = Color.White, style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(top = 12.dp)
+                            .background(Color.Black.copy(alpha = .5f), CircleShape)
+                            .padding(horizontal = 14.dp, vertical = 6.dp))
+                }
+            }
+        }
         switchHint?.let { direction ->
             Box(Modifier.align(Alignment.Center)
                 .background(Color.Black.copy(alpha = .32f), CircleShape)
@@ -572,6 +615,7 @@ fun ViewerScreen(
                         fraction, seekToFraction, progressScale,
                         progressOpacity, controlsVisible,
                         onChangeFinished = finishSeek,
+                        buffered = if (duration > 0L) bufferedMs.toFloat() / duration else 0f,
                         touchHeight = if (isLandscape) 80.dp else 104.dp,
                         modifier = Modifier.weight(1f)
                     )
@@ -592,7 +636,9 @@ internal fun Timeline(
     controlsVisible: Boolean = true,
     touchHeight: Dp = 52.dp,
     modifier: Modifier = Modifier,
-    onChangeFinished: () -> Unit = {}
+    onChangeFinished: () -> Unit = {},
+    /** Downloaded part of a cloud video (0..1), drawn slightly brighter. */
+    buffered: Float = 0f
 ) {
     val thickness = PlayerMath.progressThicknessDp(size)
     val alpha = PlayerMath.progressOpacity(opacity)
@@ -624,6 +670,11 @@ internal fun Timeline(
                 Modifier.fillMaxWidth().height(thickness.dp)
                     .background(unplayed, CircleShape)
             ) {
+                if (buffered > 0f) Box(
+                    Modifier.fillMaxWidth(buffered.coerceIn(0f, 1f))
+                        .fillMaxHeight()
+                        .background(unplayed, CircleShape)
+                )
                 Box(
                     Modifier.fillMaxWidth(state.value.coerceIn(0f, 1f))
                         .fillMaxHeight()
@@ -632,6 +683,12 @@ internal fun Timeline(
             }
         }
     )
+}
+
+private fun isOnline(context: android.content.Context): Boolean {
+    val manager = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return true
+    return manager.getNetworkCapabilities(manager.activeNetwork)
+        ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
 }
 
 private fun boundedPan(pan: Offset, zoom: Float, width: Float, height: Float): Offset {
