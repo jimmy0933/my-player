@@ -69,6 +69,17 @@ internal fun SettingsScreen(
                     ) { Text("儲存", fontWeight = FontWeight.SemiBold) }
                 }
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                    // ---- Cloud ----
+                    SectionLabel("Google 雲端備份")
+                    SettingsCard {
+                        SettingsRow(Icons.Default.Cloud, "雲端帳號管理",
+                            if (cloudAccountCount == 0) "尚未新增帳號" else "$cloudAccountCount 個帳號 · 新增、排序、查看空間",
+                            onClick = onCloudAccounts)
+                    }
+                    Text("只有你選擇「備份到 Google 雲端」的檔案會上傳到雲端硬碟的「${CloudDrive.FOLDER_NAME}」資料夾。",
+                        color = UiColors.Subtle, fontSize = 12.sp, lineHeight = 17.sp,
+                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp))
+
                     // ---- Player ----
                     SectionLabel("播放器")
                     SettingsCard {
@@ -143,17 +154,6 @@ internal fun SettingsScreen(
                         },
                         modifier = Modifier.padding(start = 20.dp, top = 2.dp)
                     ) { Text("恢復播放器預設值", color = UiColors.Subtle) }
-
-                    // ---- Cloud ----
-                    SectionLabel("Google 雲端備份")
-                    SettingsCard {
-                        SettingsRow(Icons.Default.Cloud, "雲端帳號",
-                            if (cloudAccountCount == 0) "尚未新增帳號" else "$cloudAccountCount 個帳號 · 查看空間與狀態",
-                            onClick = onCloudAccounts)
-                    }
-                    Text("只有你選擇「備份到 Google 雲端」的檔案會上傳到雲端硬碟的「${CloudDrive.FOLDER_NAME}」資料夾。",
-                        color = UiColors.Subtle, fontSize = 12.sp, lineHeight = 17.sp,
-                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp))
 
                     // ---- Permissions ----
                     SectionLabel("權限")

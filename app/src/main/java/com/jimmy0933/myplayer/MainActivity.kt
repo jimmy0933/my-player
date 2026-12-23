@@ -1367,7 +1367,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 notice = "已複製除錯紀錄，可直接貼給開發者"
             },
             onClearLog = { AppLog.clear(); notice = "已清除除錯紀錄" },
-            onCloudAccounts = { showSettings = false; showCloudAccounts = true; loadAccountQuotas() },
+            // Opens above the settings, so closing it returns there with unsaved changes kept.
+            onCloudAccounts = { showCloudAccounts = true; loadAccountQuotas() },
             onDismiss = { showSettings = false },
             onSave = { size, opacity, delay, offset, playBtn ->
                 showPlayButton = playBtn

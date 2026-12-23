@@ -225,7 +225,14 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · backups that continue and check themselves
+          # My Player v$VERSION · cloud accounts are easier to reach
+
+          - 設定 and 雲端帳號管理 are now the first two entries of the ⋮ menu,
+            on every tab.
+          - 雲端帳號管理 is also the first item in the settings; closing it
+            returns to the settings.
+
+          ## v1.1.55 · backups that continue and check themselves
 
           - A half-uploaded file continues where it stopped, also after the app
             was closed or the phone restarted (for up to 6 days).

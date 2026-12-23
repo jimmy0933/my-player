@@ -292,13 +292,27 @@ fun GalleryScreen(
             Box {
                 IconButton(onClick = { menuOpen = true }) {
                     Icon(Icons.Default.MoreVert,
-                        if (selectionMode) "選取操作與更多設定" else "更多功能",
+                        if (selectionMode) "選取操作" else "更多功能",
                         tint = Color.White)
                 }
                 DropdownMenu(
                     expanded = menuOpen,
                     onDismissRequest = { menuOpen = false }
                 ) {
+                    if (!selectionMode) {
+                        DropdownMenuItem(
+                            text = { Text("設定") },
+                            leadingIcon = { Icon(Icons.Default.Settings, null) },
+                            onClick = { menuOpen = false; onOpenSettings() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (cloudAccountCount == 0) "雲端帳號管理"
+                                else "雲端帳號管理（$cloudAccountCount）") },
+                            leadingIcon = { Icon(Icons.Default.ManageAccounts, null) },
+                            onClick = { menuOpen = false; onCloudAccounts() }
+                        )
+                        HorizontalDivider()
+                    }
                     if (selectionMode && !cloudMode) {
                         DropdownMenuItem(
                             text = { Text("備份到 Google 雲端（${selected.size}）") },
@@ -428,11 +442,6 @@ fun GalleryScreen(
                         text = { Text("重新掃描") },
                         leadingIcon = { Icon(Icons.Default.Refresh, null) },
                         onClick = { menuOpen = false; onRefresh() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("播放器與權限設定") },
-                        leadingIcon = { Icon(Icons.Default.Settings, null) },
-                        onClick = { menuOpen = false; onOpenSettings() }
                     )
                 }
             }
