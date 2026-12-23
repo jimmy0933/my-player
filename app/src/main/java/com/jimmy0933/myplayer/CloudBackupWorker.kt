@@ -6,15 +6,20 @@ import android.content.Context
 import android.content.pm.ServiceInfo
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.TimeUnit
 
 /**
  * Uploads the queued local media to Google Drive in the background, with a
@@ -36,16 +41,39 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
         const val FAILED = "failed"
         const val SKIPPED = "skipped"
         const val ERROR = "error"
+        private const val RECONNECT = "需要重新連結 Google 帳號，連結後會自動從中斷處繼續"
 
         /** Adds items to the queue and starts (or continues) the upload. */
         fun enqueue(context: Context, items: List<LocalMedia>) {
             QueueStore.add(context, QUEUE, items.map { it.key })
+            resume(context)
+        }
+
+        /** True while a run is really working in this process. */
+        @Volatile private var active = false
+        private val running = Mutex()
+        private const val MAX_ATTEMPTS = 8
+
+        /** Continues the queue now, also when a retry is still waiting for its delay. */
+        fun resume(context: Context) {
             val request = OneTimeWorkRequestBuilder<CloudBackupWorker>()
                 .setConstraints(Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .setBackoffCriteria(BackoffPolicy.LINEAR, 1, TimeUnit.MINUTES)
                 .build()
             WorkManager.getInstance(context)
-                .enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+                .enqueueUniqueWork(WORK_NAME, if (active) ExistingWorkPolicy.APPEND_OR_REPLACE
+                    else ExistingWorkPolicy.REPLACE, request)
+        }
+
+        /**
+         * Files are still queued but the last run gave up or waits for its next
+         * try. A run the user cancelled does not count. Blocking: call on IO.
+         */
+        fun stalled(context: Context): Boolean = pending(context) > 0 && runCatching {
+            WorkManager.getInstance(context).getWorkInfosForUniqueWork(WORK_NAME).get()
+        }.getOrDefault(emptyList()).none {
+            it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.CANCELLED
         }
 
         fun pending(context: Context): Int = QueueStore.read(context, QUEUE).size
@@ -81,7 +109,15 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
         else ForegroundInfo(NOTIFICATION_ID, built)
     }
 
-    override suspend fun doWork(): Result {
+    // One run at a time: a stopped run may still be finishing its last request
+    // when the system already starts the next one.
+    override suspend fun doWork(): Result = running.withLock {
+        active = true
+        try { backUp() } finally { active = false }
+    }
+
+    /** The queue, saved upload sessions and the file list in Drive let any run continue the last. */
+    private suspend fun backUp(): Result {
         val context = applicationContext
         AppLog.init(context)
         AppLog.i(javaClass.simpleName, "開始（第 ${runAttemptCount + 1} 次）")
@@ -107,29 +143,37 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
                 AppLog.i(javaClass.simpleName, "帳號 #${accounts.indexOf(account) + 1} 可用 " +
                     "${if (quota.limit == null) "無上限" else readableSize(quota.usable)}")
             } catch (e: CloudAuthRequired) {
-                AppLog.w(javaClass.simpleName, "帳號 $account 需要重新連結，本次略過")
+                // Going on without this account would upload its files again elsewhere.
+                AppLog.w(javaClass.simpleName, "帳號 $account 需要重新連結，暫停備份（佇列保留 ${pending(context)} 個）")
+                return Result.failure(workDataOf(ERROR to RECONNECT))
             } catch (e: Exception) {
                 networkTrouble = true
                 AppLog.e(javaClass.simpleName, "帳號 $account 無法讀取", e)
             }
         }
-        if (slots.isEmpty()) {
-            return if (networkTrouble && runAttemptCount < 3) Result.retry()
-            else Result.failure(workDataOf(ERROR to "沒有可用的雲端帳號，請到「雲端」分頁重新連結"))
+        if (networkTrouble) {
+            return if (runAttemptCount < MAX_ATTEMPTS) Result.retry()
+            else Result.failure(workDataOf(ERROR to "無法讀取雲端帳號，未完成的 ${pending(context)} 個會在下次開啟 App 時繼續"))
         }
+        val backedUp = BackupIndex.ofCloud(cloud)
         var done = 0
         var skipped = 0
         var failed = 0
         var lastError = ""
+        var temporary = 0 // failures worth another automatic try
+        var inARow = 0
         val attempted = mutableSetOf<String>()
         var total = 0
         // Keep going while items are added during the run (a second backup
         // request while this one is running only adds to the queue).
-        while (!isStopped) {
+        while (!isStopped && inARow < 3) {
         val keys = QueueStore.read(context, QUEUE) - attempted
         if (keys.isEmpty()) break
-        val items = MediaLibrary.load(context).filter { it.key in keys }
-        val missing = keys - items.map { it.key }.toSet()
+        val library = MediaLibrary.load(context)
+        val items = library.filter { it.key in keys }
+        // Only what Android confirms is gone; a failed or refused read must not empty the queue.
+        val missing = if (library.isEmpty()) emptySet()
+            else (keys - items.map { it.key }.toSet()).filter { isGone(context, it) }.toSet()
         if (missing.isNotEmpty()) {
             // Deleted or moved locally since queued: drop them.
             AppLog.w(javaClass.simpleName, "佇列中 ${missing.size} 個本機已找不到，移除")
@@ -139,13 +183,16 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
         total += items.size
         AppLog.i(javaClass.simpleName, "本輪 ${items.size} 個：" + items.joinToString { it.name }.take(400))
         for ((index, item) in items.withIndex()) {
-            if (isStopped) break
-            if (!CloudDrive.alreadyBackedUp(item, cloud)) {
+            // Several network failures in a row: stop and let the system retry later.
+            if (isStopped || inARow >= 3) break
+            if (BackupIndex.local(item) !in backedUp) {
                 try {
                     // First account (in order) with room; on "storage full" from
                     // Google, mark that account full and move on to the next one.
                     var uploaded = false
-                    for (slot in slots) {
+                    // A half-uploaded file continues in the account it was started in.
+                    val started = UploadSessions.get(context, item.key)?.account
+                    for (slot in slots.sortedBy { it.email != started }) {
                         if (slot.usable < item.size) continue
                         try {
                             // Network hiccups (timeouts, dropped sockets) get two more
@@ -158,7 +205,7 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
                                     uploadTo(context, item, slot, target, index, items.size)
                                     break
                                 } catch (e: java.io.IOException) {
-                                    if (e is DriveHttpException || ++tries > 2 || isStopped) throw e
+                                    if ((e is DriveHttpException && !e.temporary) || ++tries > 2 || isStopped) throw e
                                     AppLog.w(javaClass.simpleName, "${item.name} 網路中斷，重新上傳（第 $tries 次）")
                                     Thread.sleep(3_000L * tries)
                                 }
@@ -172,18 +219,22 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
                             slot.usable = 0
                         }
                     }
-                    if (!uploaded) throw java.io.IOException(
+                    if (!uploaded) throw IllegalStateException(
                         "所有雲端帳號空間都不足（每個帳號保留 1 GB），請新增帳號")
                     done++
+                    inARow = 0
                 } catch (e: CloudAuthRequired) {
                     // Google wants a tap to renew access. Stop here instead of failing
                     // every remaining file; the queue is kept and resumes after reconnecting.
                     AppLog.w(javaClass.simpleName, "帳號 ${e.account} 需要重新連結，暫停備份（佇列保留 ${pending(context)} 個）")
                     return Result.failure(workDataOf(DONE to done, SKIPPED to skipped,
                         FAILED to failed, TOTAL to total,
-                        ERROR to "需要重新連結 Google 帳號，連結後再按備份即可從中斷處繼續"))
+                        ERROR to RECONNECT))
                 } catch (e: Exception) {
+                    if (isStopped) break // interrupted, not failed: the next run continues it
                     failed++
+                    if (e is java.io.IOException &&
+                        (e !is DriveHttpException || e.temporary || e.code == 401)) { temporary++; inARow++ }
                     AppLog.e(javaClass.simpleName, "${item.name} 失敗（${item.size} bytes, ${item.relativePath}）", e)
                     lastError = "${item.name}：${e.message ?: e.javaClass.simpleName}"
                     continue
@@ -196,8 +247,25 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
             TOTAL to total, ERROR to lastError)
         AppLog.i(javaClass.simpleName, "結束：成功 $done，略過 $skipped，失敗 $failed / $total，" +
             "佇列剩 ${pending(context)}")
-        return if (failed > 0) Result.failure(output) else Result.success(output)
+        if (isStopped) {
+            AppLog.w(javaClass.simpleName, "備份被中止" +
+                (if (Build.VERSION.SDK_INT >= 31) "（原因代碼 $stopReason）" else "") + "，未完成的保留在佇列")
+            return Result.retry()
+        }
+        return when {
+            failed == 0 -> Result.success(output)
+            // WorkManager runs it again after a delay, once there is a network.
+            temporary > 0 && (done > 0 || runAttemptCount < MAX_ATTEMPTS) -> Result.retry()
+            else -> Result.failure(output)
+        }
     }
+
+    /** True only when MediaStore answered and no longer has the item. */
+    private fun isGone(context: Context, key: String): Boolean = runCatching {
+        context.contentResolver.query(android.net.Uri.parse(key),
+            arrayOf(android.provider.MediaStore.MediaColumns._ID), null, null, null)
+            ?.use { it.count == 0 } ?: false
+    }.getOrDefault(false)
 
     private fun accountNumber(slot: Slot): Int =
         CloudDrive.accounts(applicationContext).indexOf(slot.email) + 1
@@ -208,7 +276,7 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
 
     private fun uploadTo(context: Context, item: LocalMedia, slot: Slot, target: String,
                          index: Int, count: Int) {
-                    CloudDrive.upload(context, item, target,
+                    CloudDrive.upload(context, item, slot.email, target,
                         tokenProvider = { CloudDrive.tokenBlocking(context, slot.email) }
                     ) { sent, total ->
                         // Cancel (notification or in-app) stops mid-file, not after it.

@@ -150,6 +150,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
 
     // Optional Google Drive backup (drive.file scope: only files this app uploaded).
     var cloudMedia by remember { mutableStateOf(emptyList<LocalMedia>()) }
+    // Result of 檢查備份: what was checked, how many files, which are not in the cloud.
+    var backupCheck by remember { mutableStateOf<Triple<String, Int, List<LocalMedia>>?>(null) }
     var cloudFolders by remember { mutableStateOf(emptySet<String>()) }
     // Move/copy inside Google Drive: "移動"/"複製" and the chosen backups.
     // Whole Drive folder waiting for a destination: "移動"/"複製" and its path.
@@ -274,6 +276,10 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 .onSuccess {
                     AppLog.i("Cloud", "Google 授權成功，執行 ${actions.size} 個等待中的動作")
                     actions.forEach { action -> scope.launch { action() } }
+                    // A backup paused for this reconnect goes on by itself.
+                    scope.launch(Dispatchers.IO) {
+                        if (CloudBackupWorker.stalled(context)) CloudBackupWorker.resume(context)
+                    }
                 }
                 .onFailure {
                     AppLog.e("Cloud", "Google 登入結果無法解析", it)
@@ -486,6 +492,48 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             notice = "已加入雲端備份：${local.size} 個（背景上傳，已備份的會略過）"
         }
     }
+    /** Continues the saved queue; [quiet] = automatic, without network complaints. */
+    fun resumeBackup(quiet: Boolean) {
+        if (CloudDrive.accounts(context).isEmpty()) return
+        withCloud {
+            try {
+                withContext(Dispatchers.IO) {
+                    CloudDrive.accounts(context).forEach { CloudDrive.tokenBlocking(context, it) }
+                }
+            } catch (e: CloudAuthRequired) {
+                throw e // asks to reconnect, then runs this again
+            } catch (e: Exception) {
+                if (!quiet) throw e // offline: the queued work waits for a network
+            }
+            CloudBackupWorker.resume(context)
+            notice = "繼續未完成的備份：${CloudBackupWorker.pending(context)} 個"
+        }
+    }
+    // Opening the app continues a backup that failed or is waiting for its next
+    // try. One the user cancelled stays stopped (⋮ → 繼續未完成的備份).
+    LaunchedEffect(Unit) {
+        if (openedExternally) return@LaunchedEffect
+        if (withContext(Dispatchers.IO) { CloudBackupWorker.stalled(context) }) resumeBackup(quiet = true)
+    }
+    fun checkBackup(scopeName: String, items: List<LocalMedia>) {
+        if (items.isEmpty()) { notice = "這裡沒有本機照片或影片"; return }
+        notice = "正在比對雲端備份…"
+        withAccounts {
+            val listing = withContext(Dispatchers.IO) { CloudDrive.listAll(context) }
+            // An account that cannot be read would make its backups look missing.
+            listing.needAuth.firstOrNull()?.let { throw it }
+            if (listing.errors.isNotEmpty())
+                throw java.io.IOException("有帳號讀取失敗，無法檢查：${listing.errors.first()}")
+            cloudMedia = listing.items
+            cloudFolders = listing.folders
+            val missing = withContext(Dispatchers.Default) {
+                val index = BackupIndex.ofCloud(listing.items)
+                items.filter { BackupIndex.local(it) !in index }
+            }
+            notice = "檢查完成：${items.size - missing.size} / ${items.size} 個已備份"
+            backupCheck = Triple(scopeName, items.size, missing)
+        }
+    }
     fun startRestore(items: List<LocalMedia>) {
         if (items.isEmpty()) { notice = "沒有可下載的雲端檔案"; return }
         withAccounts {
@@ -514,7 +562,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     fun transferLine(info: WorkInfo?, verb: String): Pair<String, Float>? {
         if (info == null) return null
         return when (info.state) {
-            WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> "$verb 等待網路或系統排程…" to -1f
+            WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED ->
+                if (info.runAttemptCount > 0) "$verb 中斷，稍後會自動接續…" to -1f else "$verb 等待網路或系統排程…" to -1f
             WorkInfo.State.RUNNING -> {
                 val p = info.progress
                 val total = p.getInt(CloudBackupWorker.TOTAL, 0)
@@ -945,6 +994,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 AppLog.i("Cloud", "使用者取消$kind")
                 notice = "已取消$kind（已完成的檔案保留）"
             },
+            unfinishedBackups = if (backupInfo?.state == WorkInfo.State.RUNNING) 0 else
+                remember(backupInfo?.id, backupInfo?.state) { CloudBackupWorker.pending(context) },
             cloudAccountCount = cloudAccountCount,
             onCloudAccounts = { showCloudAccounts = true; loadAccountQuotas() },
             cloudAll = cloudMedia,
@@ -1016,6 +1067,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             onClearSelection = { selected = emptySet() },
             onSelectAll = { shown -> selected = GallerySelection.toggleAll(selected, shown.map { it.key }) },
             onFileAction = { kind ->
+                if (kind == "繼續備份") { resumeBackup(quiet = false); return@GalleryScreen }
                 if (browserMode == "雲端") {
                     // Cloud items: download back to the device, or delete (to Drive's trash).
                     val chosen = cloudMedia.filter { it.key in selected }
@@ -1029,6 +1081,12 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 }
                 when (kind) {
                     "備份" -> { startBackup(gallery.filter { it.key in selected }); return@GalleryScreen }
+                    "檢查備份" -> {
+                        if (browserMode == "資料夾") checkBackup(folder.ifBlank { "全部資料夾" },
+                            gallery.filter { FolderNavigation.isInside(it.relativePath, folder) })
+                        else checkBackup("目前列表", visible)
+                        return@GalleryScreen
+                    }
                     "備份列表" -> { startBackup(visible); return@GalleryScreen }
                 }
                 operation = kind
@@ -1110,6 +1168,35 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             onApply = { target ->
                 cloudTransfer = null
                 transferInCloud(kind, items, target)
+            }
+        )
+    }
+
+    backupCheck?.let { (scopeName, total, missing) ->
+        AlertDialog(
+            onDismissRequest = { backupCheck = null },
+            title = { Text(if (missing.isEmpty()) "都已備份" else "還有 ${missing.size} 個沒有備份") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("檢查範圍：$scopeName\n共 $total 個，已備份 ${total - missing.size} 個" +
+                        if (missing.isEmpty()) "。" else
+                            "，缺少 ${missing.size} 個（${readableSize(missing.sumOf { it.size })}）。")
+                    if (missing.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(missing.take(20).joinToString("\n") { it.relativePath + it.name } +
+                            if (missing.size > 20) "\n…另有 ${missing.size - 20} 個" else "",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    backupCheck = null
+                    if (missing.isNotEmpty()) startBackup(missing)
+                }) { Text(if (missing.isEmpty()) "關閉" else "備份缺少的檔案") }
+            },
+            dismissButton = {
+                if (missing.isNotEmpty()) TextButton(onClick = { backupCheck = null }) { Text("取消") }
             }
         )
     }

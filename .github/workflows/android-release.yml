@@ -225,7 +225,18 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · copy whole cloud folders
+          # My Player v$VERSION · backups that continue and check themselves
+
+          - A half-uploaded file continues where it stopped, also after the app
+            was closed or the phone restarted (for up to 6 days).
+          - Interrupted backups are retried automatically, continue when the app
+            is opened, and go on after reconnecting an account.
+            ⋮ → 繼續未完成的備份 continues it right away.
+          - Every upload is compared with Google's checksum.
+          - ⋮ → 檢查…是否都已備份 lists files that are not in the cloud yet and
+            can back them up.
+
+          ## v1.1.54 · copy whole cloud folders
 
           - Cloud folders have 複製整個資料夾 in their ⋮ menu: files and
             subfolders are copied by Google, in every account. Free space is

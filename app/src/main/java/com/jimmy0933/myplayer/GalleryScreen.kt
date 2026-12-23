@@ -100,6 +100,8 @@ fun GalleryScreen(
     /** Running background transfers: kind ("上傳"/"下載"), text, fraction (-1 unknown). */
     transferLines: List<Triple<String, String, Float>> = emptyList(),
     onCancelTransfer: (String) -> Unit = {},
+    /** Queued backups that are not running right now; 0 hides the menu entry. */
+    unfinishedBackups: Int = 0,
     cloudAll: List<LocalMedia> = emptyList(),
     /** Drive folder paths, including empty ones. */
     cloudFolders: Set<String> = emptySet(),
@@ -397,6 +399,22 @@ fun GalleryScreen(
                             text = { Text("全選（${visibleMedia.size}）") },
                             leadingIcon = { Icon(Icons.Default.SelectAll, null) },
                             onClick = { menuOpen = false; onSelectAll(visibleMedia) }
+                        )
+                    }
+                    if (!selectionMode && unfinishedBackups > 0) {
+                        DropdownMenuItem(
+                            text = { Text("繼續未完成的備份（$unfinishedBackups）") },
+                            leadingIcon = { Icon(Icons.Default.CloudUpload, null) },
+                            onClick = { menuOpen = false; onFileAction("繼續備份") }
+                        )
+                    }
+                    if (!selectionMode && !cloudMode && allMedia.isNotEmpty()) {
+                        DropdownMenuItem(
+                            text = { Text(if (folderMode && shownFolder.isNotBlank())
+                                "檢查「${shownFolder.substringAfterLast('/')}」是否都已備份"
+                                else if (folderMode) "檢查全部是否都已備份" else "檢查目前列表是否都已備份") },
+                            leadingIcon = { Icon(Icons.Default.CloudDone, null) },
+                            onClick = { menuOpen = false; onFileAction("檢查備份") }
                         )
                     }
                     if (!selectionMode && !cloudMode && visibleMedia.isNotEmpty()) {

@@ -32,6 +32,9 @@ class CloudAuthRequired(val result: AuthorizationResult, val account: String? = 
 
 /** Drive HTTP error with Google's machine-readable reason, e.g. storageQuotaExceeded. */
 class DriveHttpException(val code: Int, val reason: String?, message: String) : IOException(message) {
+    /** Google is busy or limiting requests: the same request can work later. */
+    val temporary: Boolean get() = code == 408 || code == 429 || code >= 500 ||
+        reason == "rateLimitExceeded" || reason == "userRateLimitExceeded"
     val quotaExceeded: Boolean get() = reason == "storageQuotaExceeded" ||
         reason == "quotaExceeded" && message?.contains("storage", ignoreCase = true) == true
 }
@@ -519,17 +522,6 @@ object CloudDrive {
         return AccountFiles(all, paths, unfiled)
     }
 
-    /** Same name and size, or the same MediaStore item, is treated as already backed up. */
-    fun alreadyBackedUp(local: LocalMedia, cloud: List<LocalMedia>): Boolean {
-        val folder = FolderNavigation.normalize(local.relativePath)
-        // Same file name and size counts only within the same folder: copies of a
-        // file in other folders are separate backups.
-        return cloud.any {
-            it.cloudSourceKey == local.key || (it.name == local.name && it.size == local.size &&
-                FolderNavigation.normalize(it.relativePath) == folder)
-        }
-    }
-
     /**
      * Where a backup is restored: its original folder exactly when "All files
      * access" is on, else the nearest folder Android's media library allows.
@@ -570,12 +562,15 @@ object CloudDrive {
     }
 
     /**
-     * Resumable chunked upload, so large videos survive token refreshes.
+     * Resumable chunked upload. The session is saved ([UploadSessions]), so a file
+     * interrupted by the system, a restart or a lost network continues where it
+     * stopped. Afterwards Google's checksum is compared with the local file.
      * [tokenProvider] is asked again for every chunk.
      */
     fun upload(
         context: Context,
         media: LocalMedia,
+        account: String,
         folderId: String,
         tokenProvider: () -> String,
         onProgress: (Long, Long) -> Unit
@@ -593,8 +588,22 @@ object CloudDrive {
                 .put("dateAdded", media.dateAdded.toString())
                 .put("durationMs", media.durationMs.toString()))
         val mime = media.mime.ifBlank { if (media.isVideo) "video/mp4" else "image/jpeg" }
-        val start = open("$UPLOAD?uploadType=resumable&fields=id", "POST", tokenProvider())
-        val session = try {
+        var finished: JSONObject? = null
+        val saved = UploadSessions.get(context, media.key)
+            ?.takeIf { it.account == account && it.folderId == folderId && it.size == total }
+        val resumeAt = saved?.let {
+            try {
+                uploadStatus(it.url, total, tokenProvider()) { done -> finished = done }
+            } catch (e: DriveHttpException) {
+                if (e.temporary || e.code == 401) throw e
+                null // Google no longer knows this session: start over.
+            }
+        }
+        if (resumeAt != null && resumeAt > 0)
+            AppLog.i("CloudDrive", "${media.name} 從 ${readableSize(resumeAt)} / ${readableSize(total)} 接續上傳")
+        val session = if (saved != null && resumeAt != null) saved.url else {
+        val start = open("$UPLOAD?uploadType=resumable&fields=id,md5Checksum", "POST", tokenProvider())
+        try {
             start.doOutput = true
             start.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             start.setRequestProperty("X-Upload-Content-Type", mime)
@@ -604,13 +613,14 @@ object CloudDrive {
             start.getHeaderField("Location") ?: throw IOException("Google 沒有回傳上傳位址")
         } finally {
             start.disconnect()
+        }.also { UploadSessions.put(context, media.key, UploadSessions.Saved(it, account, folderId, total)) }
         }
         // Send in chunks. A dropped connection or timeout does not fail the
         // file: ask Google how much it already has and resume from there.
-        var stream: InputStream = openAt(context, media, 0L)
+        var sent = resumeAt ?: 0L
+        var stream: InputStream = openAt(context, media, sent)
         try {
             val buffer = ByteArray(CHUNK)
-            var sent = 0L
             var failures = 0
             while (sent < total) {
                 var filled = 0
@@ -632,7 +642,10 @@ object CloudDrive {
                         put.outputStream.use { it.write(buffer, 0, filled) }
                         val code = put.responseCode
                         when {
-                            code in 200..299 -> total
+                            code in 200..299 -> {
+                                finished = runCatching { JSONObject(put.readBody()) }.getOrNull()
+                                total
+                            }
                             code == 308 -> rangeEnd(put.getHeaderField("Range"))
                             code in 500..599 -> throw IOException("Google 暫時錯誤 $code")
                             else -> { put.readBody(); total }
@@ -642,14 +655,20 @@ object CloudDrive {
                     }
                 } catch (e: IOException) {
                     val expired = e is DriveHttpException && e.code == 401
-                    if ((e is DriveHttpException && !expired) || ++failures > UPLOAD_RETRIES) throw e
+                    if (e is DriveHttpException && !expired && !e.temporary) {
+                        UploadSessions.remove(context, media.key)
+                        throw e
+                    }
+                    if (++failures > UPLOAD_RETRIES) throw e
                     // Token rejected mid-upload (long videos outlive tokens): forget
                     // it so the next tokenProvider() call fetches a new one.
                     if (expired) forgetToken(usedToken)
                     AppLog.w("CloudDrive", "${media.name} 上傳中斷（${e.javaClass.simpleName}），第 $failures 次重試")
                     Thread.sleep(2_000L * failures)
-                    uploadStatus(session, total, tokenProvider())
+                    uploadStatus(session, total, tokenProvider()) { done -> finished = done }
                 }
+                // Only failures in a row count; a long file may see many in total.
+                if (received > sent) failures = 0
                 if (received != sent + filled) {
                     // Google kept a different amount than we sent: continue from its offset.
                     stream.close()
@@ -661,9 +680,36 @@ object CloudDrive {
         } finally {
             stream.close()
         }
+        verifyUpload(context, media, finished, tokenProvider)
+        UploadSessions.remove(context, media.key)
     }
 
     private const val UPLOAD_RETRIES = 5
+
+    /** Compares Google's MD5 with the local file; a damaged upload is removed and reported. */
+    private fun verifyUpload(context: Context, media: LocalMedia, finished: JSONObject?,
+                             tokenProvider: () -> String) {
+        val id = finished?.optString("id").orEmpty()
+        val remote = finished?.optString("md5Checksum").orEmpty()
+        if (id.isEmpty() || remote.isEmpty()) {
+            AppLog.w("CloudDrive", "${media.name} 已上傳，但 Google 沒有回傳檢查碼，未核對內容")
+            return
+        }
+        val digest = java.security.MessageDigest.getInstance("MD5")
+        openAt(context, media, 0L).use { input ->
+            val buffer = ByteArray(1024 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        val local = digest.digest().joinToString("") { "%02x".format(it) }
+        if (local.equals(remote, ignoreCase = true)) return
+        UploadSessions.remove(context, media.key)
+        jsonRequest("$API/files/$id?fields=id", "PATCH", tokenProvider(), JSONObject().put("trashed", true))
+        throw IOException("上傳後內容核對不符，已移除並會重新上傳")
+    }
 
     private fun openAt(context: Context, media: LocalMedia, offset: Long): InputStream {
         val stream = context.contentResolver.openInputStream(media.uri)
@@ -682,7 +728,8 @@ object CloudDrive {
         range?.substringAfterLast('-')?.trim()?.toLongOrNull()?.plus(1) ?: 0L
 
     /** Ask a resumable session how many bytes it has; [total] if it is already complete. */
-    private fun uploadStatus(session: String, total: Long, token: String): Long {
+    private fun uploadStatus(session: String, total: Long, token: String,
+                             onFinished: (JSONObject) -> Unit): Long {
         val check = open(session, "PUT", token)
         try {
             check.doOutput = true
@@ -690,7 +737,10 @@ object CloudDrive {
             check.setRequestProperty("Content-Range", "bytes */$total")
             check.outputStream.close()
             return when (val code = check.responseCode) {
-                in 200..299 -> total
+                in 200..299 -> {
+                    runCatching { JSONObject(check.readBody()) }.onSuccess(onFinished)
+                    total
+                }
                 308 -> rangeEnd(check.getHeaderField("Range"))
                 in 500..599 -> throw IOException("Google 暫時錯誤 $code")
                 else -> { check.readBody(); throw IOException("上傳工作階段失效（$code）") }
