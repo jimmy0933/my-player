@@ -144,6 +144,8 @@ fun CloudAccountsDialog(
     /** The accounts in the order the user dragged them into. */
     onReorder: (List<String>) -> Unit,
     onRemove: (String) -> Unit,
+    /** Backups known to be in an account; 0 if the list was not read yet. */
+    backupCount: (String) -> Int,
     onReconnect: (String) -> Unit,
     onDismiss: () -> Unit,
     onRefresh: () -> Unit = {}
@@ -310,15 +312,28 @@ fun CloudAccountsDialog(
             }
         }
     }
+    // Two steps, so one wrong tap cannot remove an account.
     removing?.let { email ->
-        AlertDialog(
+        var confirmed by remember(email) { mutableStateOf(false) }
+        val files = remember(email) { backupCount(email) }
+        if (!confirmed) AlertDialog(
             onDismissRequest = { removing = null },
             icon = { Icon(Icons.Default.PersonRemove, null) },
             title = { Text("移除這個帳號？") },
-            text = { Text("$email\n\n只會從 My Player 移除，雲端硬碟上的備份不會被刪除，之後重新新增就能再看到。") },
-            confirmButton = { TextButton(onClick = { onRemove(email); removing = null }) {
-                Text("移除", color = SettingsColors.Danger) } },
+            text = { Text("$email\n\n" +
+                (if (files > 0) "這個帳號的 $files 個備份會從雲端分頁消失，也不能在 My Player 播放或下載。\n\n" else "") +
+                "只會從 My Player 移除，雲端硬碟上的備份不會被刪除，之後重新新增就能再看到。") },
+            confirmButton = { TextButton(onClick = { confirmed = true }) { Text("繼續") } },
             dismissButton = { TextButton(onClick = { removing = null }) { Text("取消") } }
+        ) else AlertDialog(
+            onDismissRequest = { removing = null },
+            icon = { Icon(Icons.Default.Warning, null, tint = SettingsColors.Danger) },
+            title = { Text("最後確認") },
+            text = { Text("確定要移除 $email 嗎？") },
+            // The safe choice sits where 繼續 was, so a double tap does not remove anything.
+            confirmButton = { TextButton(onClick = { removing = null }) { Text("保留帳號") } },
+            dismissButton = { TextButton(onClick = { onRemove(email); removing = null }) {
+                Text("確定移除", color = SettingsColors.Danger) } }
         )
     }
 }

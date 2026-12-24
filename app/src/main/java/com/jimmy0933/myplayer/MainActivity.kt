@@ -1278,6 +1278,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 if (i >= 0 && i != j) { list.add(j, list.removeAt(i)); CloudDrive.setAccounts(context, list) }
                 accountsVersion++
             },
+            backupCount = { email -> cloudMedia.count { it.cloudAccount == email } },
             onReorder = { order ->
                 val current = CloudDrive.accounts(context)
                 CloudDrive.setAccounts(context, order.filter { it in current } + (current - order.toSet()))

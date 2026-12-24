@@ -225,7 +225,12 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · rename cloud folders
+          # My Player v$VERSION · removing a cloud account asks twice
+
+          - 移除帳號 now has a second confirmation and says how many backups
+            will no longer be shown. Files in Google Drive are still kept.
+
+          ## v1.1.59 · rename cloud folders
 
           - Cloud folders have 資料夾改名 in their ⋮ menu, applied in every
             account. If the name is already used there, the two are merged
