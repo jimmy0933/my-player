@@ -391,6 +391,11 @@ fun GalleryScreen(
                                 onFolderAction(shownFolder, if (cloudMode) "下載" else "備份") }
                         )
                         if (cloudMode) DropdownMenuItem(
+                            text = { Text("將「${shownFolder.substringAfterLast('/')}」改名") },
+                            leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, null) },
+                            onClick = { menuOpen = false; onFolderAction(shownFolder, "改名") }
+                        )
+                        if (cloudMode) DropdownMenuItem(
                             text = { Text("複製整個「${shownFolder.substringAfterLast('/')}」") },
                             leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
                             onClick = { menuOpen = false; onFolderAction(shownFolder, "複製") }
@@ -693,6 +698,12 @@ fun GalleryScreen(
                                                     else Icons.Default.CloudUpload, null) },
                                                 onClick = { folderMenu = false
                                                     onFolderAction(entry.path, if (cloudMode) "下載" else "備份") }
+                                            )
+                                            if (cloudMode) DropdownMenuItem(
+                                                text = { Text("資料夾改名") },
+                                                leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, null) },
+                                                onClick = { folderMenu = false
+                                                    onFolderAction(entry.path, "改名") }
                                             )
                                             if (cloudMode) DropdownMenuItem(
                                                 text = { Text("複製整個資料夾") },

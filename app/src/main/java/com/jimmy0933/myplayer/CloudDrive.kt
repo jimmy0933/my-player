@@ -376,7 +376,9 @@ object CloudDrive {
         val cache = mutableMapOf<String, String>()
         if (!merge && sourceIds.isNotEmpty()) {
             val parent = ensurePath(token, root, FolderNavigation.parent(destination), cache)
-            sourceIds.forEach { reparent(token, it, parent, JSONObject()) }
+            // The last part of the path can differ too: that renames the folder.
+            val name = JSONObject().put("name", destination.substringAfterLast('/'))
+            sourceIds.forEach { reparent(token, it, parent, name) }
         }
         // Left to move one by one: everything when merging, else only old backups
         // that sit directly in the backup folder and just carry the path.

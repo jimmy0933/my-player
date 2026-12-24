@@ -158,6 +158,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     var backupCheck by remember { mutableStateOf<Triple<String, Int, List<LocalMedia>>?>(null) }
     var cloudFolders by remember { mutableStateOf(emptySet<String>()) }
     // Move/copy inside Google Drive: "移動"/"複製" and the chosen backups.
+    // Drive folder whose new name is being typed.
+    var cloudFolderRename by remember { mutableStateOf<String?>(null) }
     // Whole Drive folder waiting for a destination: "移動"/"複製" and its path.
     var cloudFolderMove by remember { mutableStateOf<Pair<String, String>?>(null) }
     var cloudTransfer by remember { mutableStateOf<Pair<String, List<LocalMedia>>?>(null) }
@@ -594,22 +596,30 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             else -> null
         }
     }
-    /** Moves Drive folder [source] with everything in it into [parent] ("" = top level). */
-    fun moveCloudFolder(source: String, parent: String) {
-        val destination = FolderNavigation.normalize("$parent/${source.substringAfterLast('/')}")
+    /**
+     * Moves Drive folder [source] with everything in it into [parent] ("" = top
+     * level), or renames it when [destination] is another name in the same place.
+     */
+    fun moveCloudFolder(source: String, parent: String,
+                        destination: String =
+                            FolderNavigation.normalize("$parent/${source.substringAfterLast('/')}")) {
+        val renaming = FolderNavigation.parent(destination) == FolderNavigation.parent(source)
+        val verb = if (renaming) "改名" else "移動"
         when {
-            destination == source -> { notice = "資料夾已經在這個位置"; return }
+            destination == source -> {
+                notice = if (renaming) "資料夾名稱或位置沒有改變" else "資料夾已經在這個位置"; return
+            }
             FolderNavigation.isInside(parent, source) && parent.isNotEmpty() -> {
                 notice = "不能把資料夾移到它自己裡面"; return
             }
             // A running upload already chose its Drive folders and would follow the old one.
             backupInfo?.state == WorkInfo.State.RUNNING -> {
-                notice = "正在備份，請等備份完成或取消後再移動資料夾"; return
+                notice = "正在備份，請等備份完成或取消後再${verb}資料夾"; return
             }
         }
         withAccounts {
             selected = emptySet()
-            notice = "移動雲端資料夾中：${source.substringAfterLast('/')}"
+            notice = "${verb}雲端資料夾中：${source.substringAfterLast('/')}"
             val errors = mutableListOf<String>()
             withContext(Dispatchers.IO) {
                 val accounts = CloudDrive.accounts(context)
@@ -621,7 +631,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                             CloudDrive.moveFolder(it, account, source, destination)
                         }
                     } catch (e: Exception) {
-                        AppLog.e("Cloud", "移動雲端資料夾 $source → $destination 失敗（$account）", e)
+                        AppLog.e("Cloud", "${verb}雲端資料夾 $source → $destination 失敗（$account）", e)
                         errors += "$account：${e.message ?: e.javaClass.simpleName}"
                     }
                 }
@@ -629,9 +639,10 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             if (errors.isEmpty()) {
                 if (FolderNavigation.isInside(cloudFolder, source))
                     cloudFolder = FolderNavigation.rebase(cloudFolder, source, destination)
-                notice = "已移動雲端資料夾到：$destination"
+                notice = if (renaming) "已將雲端資料夾改名為：${destination.substringAfterLast('/')}"
+                    else "已移動雲端資料夾到：$destination"
             } else {
-                notice = "資料夾沒有全部移動完成，再移動一次會接著處理剩下的"
+                notice = "資料夾沒有全部${verb}完成，再${verb}一次會接著處理剩下的"
                 operationErrors = errors
             }
             loadCloud()
@@ -1032,6 +1043,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 when {
                     kind == "備份" -> startBackup(gallery.filter(::inside))
                     kind == "下載" -> downloadCloudFolder(path)
+                    kind == "改名" -> cloudFolderRename = path
                     kind == "移動" || kind == "複製" -> cloudFolderMove = kind to path
                     browserMode == "雲端" -> {
                         cloudTrashFolder = path
@@ -1161,6 +1173,38 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         )
     }
 
+
+    cloudFolderRename?.let { source ->
+        var name by remember(source) { mutableStateOf(source.substringAfterLast('/')) }
+        val target = FolderNavigation.renamed(source, name)
+        val exists = target != null && target != source && (target in cloudFolders ||
+            cloudMedia.any { FolderNavigation.isInside(it.relativePath, target) })
+        AlertDialog(
+            onDismissRequest = { cloudFolderRename = null },
+            title = { Text("資料夾改名") },
+            text = {
+                Column {
+                    OutlinedTextField(value = name, onValueChange = { name = it },
+                        singleLine = true, label = { Text("資料夾名稱") })
+                    val hint = when {
+                        exists -> "這裡已有「${target?.substringAfterLast('/')}」，兩個資料夾的內容會合併。"
+                        target != null && target.substringAfterLast('/') != name.trim() ->
+                            "部分符號手機不支援，會存成「${target.substringAfterLast('/')}」。"
+                        else -> null
+                    }
+                    if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 8.dp))
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = target != null && target != source, onClick = {
+                    cloudFolderRename = null
+                    if (target != null) moveCloudFolder(source, FolderNavigation.parent(source), target)
+                }) { Text(if (exists) "合併" else "改名") }
+            },
+            dismissButton = { TextButton(onClick = { cloudFolderRename = null }) { Text("取消") } }
+        )
+    }
 
     cloudFolderMove?.let { (kind, source) ->
         FolderDestinationDialog(

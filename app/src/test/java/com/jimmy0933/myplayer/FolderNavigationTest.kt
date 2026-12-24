@@ -113,4 +113,12 @@ class FolderNavigationTest {
         org.junit.Assert.assertEquals("A/v1.2 (2)", FolderNavigation.freeFolder("A/v1.2", taken))
         org.junit.Assert.assertEquals("B/v1.2", FolderNavigation.freeFolder("B/v1.2", taken))
     }
+
+    @Test
+    fun renamedFolderStaysInItsPlace() {
+        org.junit.Assert.assertEquals("A/new", FolderNavigation.renamed("A/old", " new "))
+        org.junit.Assert.assertEquals("x_y_", FolderNavigation.renamed("old", "x/y?"))
+        org.junit.Assert.assertNull(FolderNavigation.renamed("A/old", "  "))
+        org.junit.Assert.assertNull(FolderNavigation.renamed("A/old", ".."))
+    }
 }

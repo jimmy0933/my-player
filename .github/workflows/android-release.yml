@@ -225,7 +225,13 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · drag cloud accounts into order
+          # My Player v$VERSION · rename cloud folders
+
+          - Cloud folders have 資料夾改名 in their ⋮ menu, applied in every
+            account. If the name is already used there, the two are merged
+            after a warning.
+
+          ## v1.1.58 · drag cloud accounts into order
 
           - 雲端帳號: drag an account by its ≡ handle, or long-press the card,
             to change the order backups fill the accounts.

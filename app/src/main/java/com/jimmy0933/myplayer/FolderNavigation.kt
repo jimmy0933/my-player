@@ -84,6 +84,13 @@ object FolderNavigation {
         normalize(path.replace(Regex("[<>:\"|?*\\p{Cntrl}]"), "_").split('/')
             .joinToString("/") { it.trim() })
 
+    /** Path of folder [source] after giving it [name]; null if the name cannot be used. */
+    fun renamed(source: String, name: String): String? {
+        val clean = storable(name.trim().replace('/', '_').replace('\\', '_'))
+        if (clean.isEmpty() || clean.all { it == '.' }) return null
+        return normalize(parent(source) + "/" + clean)
+    }
+
     /** [path], or "path (1)", "path (2)"… if that folder is already in [taken]. */
     fun freeFolder(path: String, taken: Set<String>): String =
         if (path !in taken) path
