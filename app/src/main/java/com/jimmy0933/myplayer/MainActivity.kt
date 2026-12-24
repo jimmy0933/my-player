@@ -1234,6 +1234,11 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 if (i >= 0 && i != j) { list.add(j, list.removeAt(i)); CloudDrive.setAccounts(context, list) }
                 accountsVersion++
             },
+            onReorder = { order ->
+                val current = CloudDrive.accounts(context)
+                CloudDrive.setAccounts(context, order.filter { it in current } + (current - order.toSet()))
+                accountsVersion++
+            },
             onRemove = { email ->
                 CloudDrive.removeAccount(context, email)
                 cloudAccountCount = CloudDrive.accounts(context).size

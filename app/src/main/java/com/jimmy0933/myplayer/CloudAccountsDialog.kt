@@ -3,9 +3,15 @@ package com.jimmy0933.myplayer
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -17,14 +23,93 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 
 private const val FULL_BELOW_BYTES = 100L * 1024 * 1024
+
+/**
+ * Drag-and-drop state of the account list. The dragged card follows the finger
+ * and changes places with a neighbour once it covers that card's middle.
+ */
+private class AccountDrag(val list: androidx.compose.foundation.lazy.LazyListState) {
+    var order by mutableStateOf(emptyList<String>())
+    var dragged by mutableStateOf<String?>(null)
+        private set
+    /** Where the dragged card's top should be in the list's viewport. */
+    private var top by mutableFloatStateOf(0f)
+    private var byHandle = false
+
+    private fun info(email: String) = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == email }
+
+    /** Distance between the card's place in the list and the finger. */
+    fun shift(email: String): Float =
+        if (email != dragged) 0f else info(email)?.let { top - it.offset } ?: 0f
+
+    /** False if a drag is already going on (handle and long press overlap). */
+    fun start(email: String, handle: Boolean): Boolean {
+        if (dragged != null) return false
+        top = (info(email) ?: return false).offset.toFloat()
+        byHandle = handle
+        dragged = email
+        return true
+    }
+
+    fun drag(delta: Float, handle: Boolean) {
+        if (dragged == null || handle != byHandle) return
+        top += delta
+        swap()
+    }
+
+    /** True if this ended the current drag. */
+    fun end(handle: Boolean): Boolean {
+        if (dragged == null || handle != byHandle) return false
+        dragged = null
+        return true
+    }
+
+    private fun swap() {
+        val email = dragged ?: return
+        val own = info(email) ?: return
+        val from = order.indexOf(email)
+        val bottom = top + own.size
+        val target = list.layoutInfo.visibleItemsInfo.filter { it.key != email }.firstOrNull {
+            val at = order.indexOf(it.key)
+            val middle = it.offset + it.size / 2f
+            at >= 0 && if (at > from) it.offset > own.offset && bottom > middle
+                else it.offset < own.offset && top < middle
+        } ?: return
+        // The list otherwise scrolls along with its first visible card.
+        if (list.firstVisibleItemIndex == own.index || list.firstVisibleItemIndex == target.index)
+            list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset)
+        order = order.toMutableList().apply { add(order.indexOf(target.key), removeAt(from)) }
+    }
+
+    /** Scrolls while the dragged card is held against the top or bottom edge. */
+    suspend fun autoScroll() {
+        while (dragged != null) {
+            withFrameNanos { }
+            val size = dragged?.let(::info)?.size ?: continue
+            val view = list.layoutInfo
+            val step = when {
+                top < view.viewportStartOffset -> -12f
+                top + size > view.viewportEndOffset -> 12f
+                else -> 0f
+            }
+            if (step != 0f && list.scrollBy(step) != 0f) swap()
+        }
+    }
+}
 
 /** What the accounts screen knows about one account's Drive space. */
 data class AccountStatus(
@@ -56,6 +141,8 @@ fun CloudAccountsDialog(
     statuses: Map<String, AccountStatus>,
     onAdd: () -> Unit,
     onMove: (String, Int) -> Unit,
+    /** The accounts in the order the user dragged them into. */
+    onReorder: (List<String>) -> Unit,
     onRemove: (String) -> Unit,
     onReconnect: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -63,8 +150,17 @@ fun CloudAccountsDialog(
 ) {
     var removing by remember { mutableStateOf<String?>(null) }
     var showHow by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val drag = remember { AccountDrag(listState).apply { order = accounts } }
+    LaunchedEffect(accounts) { if (drag.dragged == null) drag.order = accounts }
+    LaunchedEffect(drag.dragged) { drag.autoScroll() }
+    val haptic = LocalHapticFeedback.current
+    fun startDrag(email: String, handle: Boolean) {
+        if (drag.start(email, handle)) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+    fun endDrag(handle: Boolean) { if (drag.end(handle)) onReorder(drag.order) }
     // The account new backups go to: the first connected one that is not full.
-    val active = accounts.firstOrNull { statuses[it]?.let { s -> s.ready && !s.full } == true }
+    val active = drag.order.firstOrNull { statuses[it]?.let { s -> s.ready && !s.full } == true }
     val known = accounts.mapNotNull { statuses[it] }.filter { it.ready }
     val totalLimit = known.sumOf { it.limit ?: 0L }
     val totalUsage = known.sumOf { it.usage }
@@ -79,7 +175,7 @@ fun CloudAccountsDialog(
                         Icon(Icons.Default.Refresh, "重新讀取", tint = Color.White)
                     }
                 }
-                LazyColumn(Modifier.weight(1f).fillMaxWidth(),
+                LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState,
                     contentPadding = PaddingValues(bottom = 16.dp)) {
                     // ---- Summary ----
                     item {
@@ -133,7 +229,7 @@ fun CloudAccountsDialog(
                                     "備份依清單順序放入帳號，從第 1 個開始。",
                                     "每個帳號保留 1 GB 給 Gmail 與相簿，快滿時自動改用下一個。",
                                     "雲端分頁會合併顯示所有帳號的備份。",
-                                    "用「⋮」調整順序；移除帳號不會刪除雲端上的檔案。"
+                                    "拖動「≡」或長按帳號調整順序；移除帳號不會刪除雲端上的檔案。"
                                 ).forEach {
                                     Row(Modifier.padding(start = 30.dp, top = 4.dp)) {
                                         Text("•", color = UiColors.Mint)
@@ -144,10 +240,39 @@ fun CloudAccountsDialog(
                             }
                         }
                     }
-                    item { SectionLabel("帳號（依備份順序）") }
-                    itemsIndexed(accounts, key = { _, email -> email }) { index, email ->
+                    item { SectionLabel("帳號（依備份順序，可拖動調整）") }
+                    itemsIndexed(drag.order, key = { _, email -> email }) { index, email ->
+                        val held = drag.dragged == email
                         AccountCard(
-                            index = index, count = accounts.size, email = email,
+                            modifier = (if (held) Modifier.zIndex(1f) else Modifier.animateItem())
+                                .graphicsLayer {
+                                    translationY = drag.shift(email)
+                                    if (held) { scaleX = 1.02f; scaleY = 1.02f }
+                                }
+                                .pointerInput(email) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = { startDrag(email, false) },
+                                        onDragEnd = { endDrag(false) },
+                                        onDragCancel = { endDrag(false) }
+                                    ) { change, amount -> change.consume(); drag.drag(amount.y, false) }
+                                },
+                            handle = Modifier.pointerInput(email) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown()
+                                    down.consume()
+                                    startDrag(email, true)
+                                    try {
+                                        verticalDrag(down.id) { change ->
+                                            drag.drag(change.positionChange().y, true)
+                                            change.consume()
+                                        }
+                                    } finally {
+                                        endDrag(true)
+                                    }
+                                }
+                            },
+                            held = held,
+                            index = index, count = drag.order.size, email = email,
                             status = statuses[email] ?: AccountStatus(),
                             active = email == active,
                             onMove = { onMove(email, it) },
@@ -200,6 +325,7 @@ fun CloudAccountsDialog(
 
 @Composable
 private fun AccountCard(
+    modifier: Modifier, handle: Modifier, held: Boolean,
     index: Int, count: Int, email: String, status: AccountStatus, active: Boolean,
     onMove: (Int) -> Unit, onReconnect: () -> Unit, onRemove: () -> Unit
 ) {
@@ -214,11 +340,16 @@ private fun AccountCard(
         else -> "待用" to UiColors.Lavender
     }
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 5.dp)
-            .clip(RoundedCornerShape(18.dp)).background(SettingsColors.Card)
-            .padding(start = 14.dp, end = 4.dp, top = 12.dp, bottom = 14.dp)
+        modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 5.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(if (held) Color(0xFF2B3654) else SettingsColors.Card)
+            .padding(start = 4.dp, end = 4.dp, top = 12.dp, bottom = 14.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(handle.size(width = 40.dp, height = 48.dp), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.DragHandle, "拖動調整順序",
+                    tint = if (held) UiColors.Mint else UiColors.Subtle)
+            }
             Box(Modifier.size(42.dp).clip(CircleShape).background(color.copy(alpha = .2f)),
                 contentAlignment = Alignment.Center) {
                 Text(email.take(1).uppercase(), color = color, fontWeight = FontWeight.Bold, fontSize = 18.sp)
@@ -254,7 +385,7 @@ private fun AccountCard(
                 }
             }
         }
-        Column(Modifier.padding(start = 54.dp, end = 12.dp, top = 10.dp)) {
+        Column(Modifier.padding(start = 94.dp, end = 12.dp, top = 10.dp)) {
             when {
                 status.loading -> LinearProgressIndicator(Modifier.fillMaxWidth().height(6.dp),
                     color = UiColors.Subtle, trackColor = SettingsColors.Divider, strokeCap = StrokeCap.Round)
