@@ -49,4 +49,21 @@ class BackupStateTest {
         val groups = Duplicates.alike(files) { it.second }
         org.junit.Assert.assertEquals(listOf(listOf("a", "c")), groups.map { g -> g.map { it.first } })
     }
+
+    @Test
+    fun lookalikeVideosAreRecognized() = kotlinx.coroutines.runBlocking {
+        val picture = IntArray(72) { (it * 37) % 200 }
+        val a = VideoLikeness.fingerprint(picture)
+        // Slightly darker copy with compression noise, against a mirrored picture.
+        val copy = VideoLikeness.fingerprint(IntArray(72) { picture[it] * 9 / 10 + it % 2 })
+        val other = VideoLikeness.fingerprint(IntArray(72) { picture[71 - it] })
+        assertTrue(VideoLikeness.samePictures(listOf(a, a, null), listOf(copy, copy, null)))
+        assertFalse(VideoLikeness.samePictures(listOf(a), listOf(other)))
+        org.junit.Assert.assertNull(VideoLikeness.fingerprint(IntArray(72) { 5 }))
+        assertFalse(VideoLikeness.samePictures(listOf(null), listOf(null)))
+        org.junit.Assert.assertEquals("clip", VideoLikeness.baseName("Clip (1).mp4"))
+        org.junit.Assert.assertEquals("clip", VideoLikeness.baseName("clip.mov"))
+        val groups = VideoLikeness.cluster(listOf(10_000L, 60_000L, 10_300L, 0L, 0L)) { _, _ -> true }
+        org.junit.Assert.assertEquals(listOf(listOf(0, 2)), groups)
+    }
 }

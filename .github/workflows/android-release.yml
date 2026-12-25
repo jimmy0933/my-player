@@ -225,7 +225,13 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · find duplicate videos
+          # My Player v$VERSION · also find videos that look the same
+
+          - The duplicate check also lists 疑似重複: videos of the same length
+            (within half a second) with the same pictures or name, such as
+            compressed or re-saved copies. They are never selected for you.
+
+          ## v1.1.61 · find duplicate videos
 
           - ⋮ → 檢查雲端重複影片 / 檢查本機重複影片 lists videos with exactly
             the same content, whatever their name, folder or account. Choose

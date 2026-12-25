@@ -546,7 +546,10 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         if (!cloud) {
             val items = gallery
             duplicateJob = scope.launch {
-                check.found = Duplicates.onPhone(context, items) { check.progress = it }
+                check.step = "比對影片內容"
+                val exact = Duplicates.onPhone(context, items) { check.progress = it }
+                check.step = "比對影片畫面"
+                check.found = Duplicates.withLookalikes(context, items, exact) { check.progress = it }
             }
             return
         }
@@ -558,7 +561,12 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                     throw java.io.IOException("有帳號讀取失敗：${listing.errors.first()}")
                 cloudMedia = listing.items
                 cloudFolders = listing.folders
-                check.found = Duplicates.inCloud(listing.items)
+                val exact = Duplicates.inCloud(listing.items)
+                check.step = "比對影片畫面"
+                // Its own job, so closing the window stops it.
+                duplicateJob = scope.launch {
+                    check.found = Duplicates.withLookalikes(context, listing.items, exact) { check.progress = it }
+                }
             } catch (e: CloudAuthRequired) {
                 throw e // asks to reconnect, then runs this again
             } catch (e: java.io.IOException) {
