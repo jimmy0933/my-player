@@ -265,13 +265,15 @@ private fun DuplicateRow(item: LocalMedia, marked: Boolean, last: Boolean, loade
         .padding(start = 14.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically) {
         val cloud = CloudDrive.isCloud(item)
-        val thumb = if (cloud) produceState(CloudThumbs.cached(context, item), item.key) {
-            if (value == null) value = CloudThumbs.load(context, item)
-        }.value else null
+        val thumb by produceState(if (cloud) CloudThumbs.cached(context, item)
+            else VideoFrames.cached(context, item), item.key) {
+            if (value == null) value = if (cloud) CloudThumbs.load(context, item)
+                else VideoFrames.load(context, item)
+        }
         Box(Modifier.size(width = 84.dp, height = 60.dp).clip(RoundedCornerShape(8.dp))
             .background(UiColors.PanelLight).clickable(onClick = onPlay),
             contentAlignment = Alignment.Center) {
-            AsyncImage(model = ImageRequest.Builder(context).data(if (cloud) thumb else item.uri).build(),
+            AsyncImage(model = ImageRequest.Builder(context).data(thumb).build(),
                 imageLoader = loader, contentDescription = "播放 ${item.name}",
                 contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             Icon(Icons.Default.PlayArrow, null, tint = Color.White.copy(alpha = .85f))

@@ -966,6 +966,13 @@ private fun MediaTile(
                     if (value == null) value = CloudThumbs.load(context, entry)
                 }.value
             } else null
+            // Videos on the phone: a saved frame that is not black. The video itself is
+            // decoded only if no frame could be saved.
+            val localThumb: Any? = if (!CloudDrive.isCloud(entry) && entry.isVideo) {
+                produceState<Any?>(VideoFrames.cached(context, entry), entry.key) {
+                    if (value == null) value = VideoFrames.load(context, entry) ?: entry.uri
+                }.value
+            } else entry.uri
             if (CloudDrive.isCloud(entry) && cloudThumb == null) {
                 Icon(if (entry.isVideo) Icons.Default.Movie else Icons.Default.Image, null,
                     tint = UiColors.Subtle.copy(alpha = .5f),
@@ -974,7 +981,7 @@ private fun MediaTile(
             AsyncImage(
                 model = if (CloudDrive.isCloud(entry)) {
                     ImageRequest.Builder(context).data(cloudThumb).crossfade(true).build()
-                } else ImageRequest.Builder(context).data(entry.uri).crossfade(false).build(),
+                } else ImageRequest.Builder(context).data(localThumb).crossfade(false).build(),
                 imageLoader = imageLoader,
                 contentDescription = entry.name, modifier = Modifier.fillMaxSize(),
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop

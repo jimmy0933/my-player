@@ -28,7 +28,14 @@ object CloudThumbs {
     private fun fileId(media: LocalMedia) = media.uri.pathSegments.lastOrNull().orEmpty()
 
     private fun cacheFile(context: Context, media: LocalMedia): File =
+        File(File(context.cacheDir, "cloud_thumbs").apply { mkdirs() }, "${fileId(media)}.v2.jpg")
+
+    /** Not checked for a black picture yet: from older versions, or the check was cut off. */
+    private fun uncheckedFile(context: Context, media: LocalMedia): File =
         File(File(context.cacheDir, "cloud_thumbs").apply { mkdirs() }, "${fileId(media)}.jpg")
+
+    /** Videos whose black thumbnail could not be replaced; tried again next app start. */
+    private val postponed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     fun cached(context: Context, media: LocalMedia): File? =
         cacheFile(context, media).takeIf { it.length() > 0 }
@@ -37,17 +44,33 @@ object CloudThumbs {
         cached(context, media)?.let { return@withContext it }
         limit.withPermit {
             cached(context, media)?.let { return@withPermit it }
-            val out = cacheFile(context, media)
-            val bitmap = runCatching { fromDriveThumbnail(context, media) }
+            val old = uncheckedFile(context, media)
+            if (old.length() > 0 && fileId(media) in postponed) return@withPermit old
+            val kept = old.takeIf { it.length() > 0 }?.let { BitmapFactory.decodeFile(it.path) }
+            var bitmap = kept ?: runCatching { fromDriveThumbnail(context, media) }
                 .onFailure { log(media, "Google 縮圖", it) }.getOrNull()
                 ?: runCatching {
                     if (media.isVideo) videoFrame(context, media) else scaledImage(context, media)
                 }.onFailure { log(media, if (media.isVideo) "影片取幀" else "照片縮小", it) }.getOrNull()
             if (bitmap == null) return@withPermit null
+            var complete = true
+            if (media.isVideo && VideoFrames.isBlack(bitmap)) {
+                val source = RangeSource(context, media)
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(source)
+                    bitmap = VideoFrames.pick(retriever, media.durationMs, bitmap) ?: bitmap
+                } catch (e: Exception) {
+                    log(media, "黑色縮圖改取其他畫面", e)
+                } finally {
+                    runCatching { retriever.release() }
+                }
+                complete = !source.networkFailed || !VideoFrames.isBlack(bitmap)
+                if (!complete) postponed += fileId(media)
+            }
             runCatching {
-                out.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 82, it) }
-                bitmap.recycle()
-                out
+                VideoFrames.save(bitmap, if (complete) cacheFile(context, media) else old)
+                    ?.also { if (complete) old.delete() }
             }.getOrNull()
         }
     }
@@ -124,6 +147,9 @@ object CloudThumbs {
         private val block = 512 * 1024
         private val blocks = LinkedHashMap<Long, ByteArray>(8, .75f, true)
         private var fetched = 0L
+        /** A block could not be read, other than by reaching the safety cap. */
+        @Volatile var networkFailed = false
+            private set
 
         override fun getSize(): Long = media.size.takeIf { it > 0 } ?: -1L
 
@@ -133,8 +159,21 @@ object CloudThumbs {
             if (fetched > 24L * 1024 * 1024) throw IOException("讀取過多，放棄取幀")
             val start = index * block
             val end = start + block - 1
-            val connection = get(media.uri.toString(), CloudDrive.tokenFor(context, media), "bytes=$start-$end")
             val data = try {
+                read(start, end)
+            } catch (e: Exception) {
+                networkFailed = true
+                throw e
+            }
+            fetched += data.size
+            blocks[index] = data
+            if (blocks.size > 6) blocks.remove(blocks.keys.first())
+            return data
+        }
+
+        private fun read(start: Long, end: Long): ByteArray {
+            val connection = get(media.uri.toString(), CloudDrive.tokenFor(context, media), "bytes=$start-$end")
+            return try {
                 val code = connection.responseCode
                 if (code != 206 && code != 200) throw IOException("HTTP $code")
                 connection.inputStream.use { stream ->
@@ -154,10 +193,6 @@ object CloudThumbs {
             } finally {
                 connection.disconnect()
             }
-            fetched += data.size
-            blocks[index] = data
-            if (blocks.size > 6) blocks.remove(blocks.keys.first())
-            return data
         }
 
         override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {

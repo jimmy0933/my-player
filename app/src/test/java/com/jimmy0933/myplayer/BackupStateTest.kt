@@ -66,4 +66,14 @@ class BackupStateTest {
         val groups = VideoLikeness.cluster(listOf(10_000L, 60_000L, 10_300L, 0L, 0L)) { _, _ -> true }
         org.junit.Assert.assertEquals(listOf(listOf(0, 2)), groups)
     }
+
+    @Test
+    fun blackFramesAreRecognizedAndLaterOnesTried() {
+        val black = 0xFF050505.toInt()
+        val grey = 0xFF808080.toInt()
+        org.junit.Assert.assertEquals(1f, VideoFrames.darkShare(IntArray(100) { black }), 0f)
+        org.junit.Assert.assertEquals(.5f, VideoFrames.darkShare(IntArray(100) { if (it < 50) black else grey }), 0f)
+        org.junit.Assert.assertEquals(listOf(1_000L, 10_000L, 25_000L, 50_000L, 75_000L), VideoFrames.times(100_000))
+        assertTrue(VideoFrames.times(1_000).all { it in 0..999 })
+    }
 }

@@ -225,7 +225,13 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · last played video: frame only
+          # My Player v$VERSION · no more black thumbnails
+
+          - A video that starts with a black screen gets its thumbnail from
+            further inside, on the phone and in the cloud. Black thumbnails
+            saved by older versions are replaced.
+
+          ## v1.1.64 · last played video: frame only
 
           - The 看到這 tag is gone; the thick mint frame stays.
 
