@@ -225,7 +225,11 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · clearer mark on the last played video
+          # My Player v$VERSION · last played video: frame only
+
+          - The 看到這 tag is gone; the thick mint frame stays.
+
+          ## v1.1.63 · clearer mark on the last played video
 
           - The video played last has a thick mint frame and a 看到這 tag; in
             list view its row is tinted and its name is highlighted too.

@@ -930,7 +930,7 @@ private fun MediaTile(
     onSelect: () -> Unit
 ) {
     val context = LocalContext.current
-    // Clear mark on the most recently played video: thick mint frame and a "看到這" tag.
+    // Clear mark on the most recently played video: thick mint frame, no text.
     // Fade in once when it appears; do not blink continuously or cover the thumbnail.
     var focused by remember(entry.key) { mutableStateOf(false) }
     LaunchedEffect(isLastPlayed, selectionMode) {
@@ -1014,19 +1014,6 @@ private fun MediaTile(
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1
-                )
-            }
-            if (focusAlpha > 0f) {
-                Text(
-                    "看到這",
-                    color = UiColors.Background.copy(alpha = focusAlpha),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    modifier = Modifier.align(Alignment.BottomStart)
-                        .background(UiColors.Mint.copy(alpha = focusAlpha),
-                            RoundedCornerShape(topEnd = 8.dp))
-                        .padding(start = 7.dp, end = 7.dp, top = 2.dp, bottom = 3.dp)
                 )
             }
             if (entry.isVideo) {
