@@ -225,7 +225,13 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · removing a cloud account asks twice
+          # My Player v$VERSION · find duplicate videos
+
+          - ⋮ → 檢查雲端重複影片 / 檢查本機重複影片 lists videos with exactly
+            the same content, whatever their name, folder or account. Choose
+            which to delete; one of each group is always kept.
+
+          ## v1.1.60 · removing a cloud account asks twice
 
           - 移除帳號 now has a second confirmation and says how many backups
             will no longer be shown. Files in Google Drive are still kept.

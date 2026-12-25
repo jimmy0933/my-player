@@ -23,7 +23,9 @@ data class LocalMedia(
     /** MediaStore key of the original that a Drive backup came from. */
     val cloudSourceKey: String? = null,
     /** Google account (email) holding this Drive backup; null for local media. */
-    val cloudAccount: String? = null
+    val cloudAccount: String? = null,
+    /** Google's checksum of a Drive backup's content; null for local media. */
+    val md5: String? = null
 ) {
     val folder: String get() = relativePath.trimEnd('/').substringAfterLast('/').ifBlank { "其他" }
     val key: String get() = uri.toString()

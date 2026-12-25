@@ -442,6 +442,13 @@ fun GalleryScreen(
                             onClick = { menuOpen = false; onFileAction("備份列表") }
                         )
                     }
+                    if (!selectionMode && (if (cloudMode) cloudAccountCount > 0 else allMedia.isNotEmpty())) {
+                        DropdownMenuItem(
+                            text = { Text(if (cloudMode) "檢查雲端重複影片" else "檢查本機重複影片") },
+                            leadingIcon = { Icon(Icons.Default.FileCopy, null) },
+                            onClick = { menuOpen = false; onFileAction("檢查重複") }
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("重新掃描") },
                         leadingIcon = { Icon(Icons.Default.Refresh, null) },

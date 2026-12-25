@@ -42,4 +42,11 @@ class BackupStateTest {
         org.junit.Assert.assertEquals(48 * mb, PlayerMath.streamBufferBytes(128 * mb).toLong())
         org.junit.Assert.assertEquals(160 * mb, PlayerMath.streamBufferBytes(Long.MAX_VALUE).toLong())
     }
+
+    @Test
+    fun onlySharedKeysAreDuplicates() = kotlinx.coroutines.runBlocking {
+        val files = listOf("a" to 1, "b" to 2, "c" to 1, "unreadable" to null, "also" to null)
+        val groups = Duplicates.alike(files) { it.second }
+        org.junit.Assert.assertEquals(listOf(listOf("a", "c")), groups.map { g -> g.map { it.first } })
+    }
 }

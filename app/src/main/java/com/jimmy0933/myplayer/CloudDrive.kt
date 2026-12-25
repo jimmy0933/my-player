@@ -502,7 +502,7 @@ object CloudDrive {
     fun listFiles(token: String, account: String? = null): AccountFiles {
         val paths = folderPaths(token, folderId(token))
         val unfiled = mutableSetOf<String>()
-        val fields = "nextPageToken,files(id,name,mimeType,size,createdTime,thumbnailLink,parents," +
+        val fields = "nextPageToken,files(id,name,mimeType,size,createdTime,thumbnailLink,md5Checksum,parents," +
             "appProperties,videoMediaMetadata(durationMillis))"
         val query = "mimeType != '$FOLDER_MIME' and trashed = false"
         val all = mutableListOf<LocalMedia>()
@@ -540,7 +540,8 @@ object CloudDrive {
                     isVideo = isVideo,
                     thumbnailUrl = file.optString("thumbnailLink").takeIf { it.isNotBlank() },
                     cloudSourceKey = props?.optString("localKey")?.takeIf { it.isNotBlank() },
-                    cloudAccount = account
+                    cloudAccount = account,
+                    md5 = file.optString("md5Checksum").takeIf { it.isNotBlank() }
                 )
             }
             page = json.optString("nextPageToken").takeIf { it.isNotBlank() }

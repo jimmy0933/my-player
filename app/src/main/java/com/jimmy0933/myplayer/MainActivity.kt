@@ -154,6 +154,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     // The list was read completely since the app started (not only from the saved copy).
     var cloudFresh by remember { mutableStateOf(false) }
     var cloudMedia by remember { mutableStateOf(emptyList<LocalMedia>()) }
+    var duplicateCheck by remember { mutableStateOf<DuplicateCheck?>(null) }
+    var duplicateJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     // Result of 檢查備份: what was checked, how many files, which are not in the cloud.
     var backupCheck by remember { mutableStateOf<Triple<String, Int, List<LocalMedia>>?>(null) }
     var cloudFolders by remember { mutableStateOf(emptySet<String>()) }
@@ -534,6 +536,35 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         if (withContext(Dispatchers.IO) { CloudRestoreWorker.stalled(context) }) {
             CloudRestoreWorker.resume(context)
             notice = "繼續未完成的下載"
+        }
+    }
+    /** Looks for videos with identical content, in all of the cloud or on the whole phone. */
+    fun findDuplicates(cloud: Boolean) {
+        duplicateJob?.cancel()
+        val check = DuplicateCheck(cloud)
+        duplicateCheck = check
+        if (!cloud) {
+            val items = gallery
+            duplicateJob = scope.launch {
+                check.found = Duplicates.onPhone(context, items) { check.progress = it }
+            }
+            return
+        }
+        withAccounts {
+            try {
+                val listing = withContext(Dispatchers.IO) { CloudDrive.listAll(context) }
+                listing.needAuth.firstOrNull()?.let { throw it }
+                if (listing.errors.isNotEmpty())
+                    throw java.io.IOException("有帳號讀取失敗：${listing.errors.first()}")
+                cloudMedia = listing.items
+                cloudFolders = listing.folders
+                check.found = Duplicates.inCloud(listing.items)
+            } catch (e: CloudAuthRequired) {
+                throw e // asks to reconnect, then runs this again
+            } catch (e: java.io.IOException) {
+                AppLog.e("Duplicates", "雲端重複檢查失敗", e)
+                check.error = e.message ?: "請稍後再試"
+            }
         }
     }
     fun checkBackup(scopeName: String, items: List<LocalMedia>) {
@@ -1100,6 +1131,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             onClearSelection = { selected = emptySet() },
             onSelectAll = { shown -> selected = GallerySelection.toggleAll(selected, shown.map { it.key }) },
             onFileAction = { kind ->
+                if (kind == "檢查重複") { findDuplicates(browserMode == "雲端"); return@GalleryScreen }
                 if (kind == "繼續備份") { resumeBackup(quiet = false); return@GalleryScreen }
                 if (browserMode == "雲端") {
                     // Cloud items: download back to the device, or delete (to Drive's trash).
@@ -1234,6 +1266,18 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 cloudTransfer = null
                 transferInCloud(kind, items, target)
             }
+        )
+    }
+
+    // Hidden while one of its videos is playing; comes back afterwards.
+    duplicateCheck?.takeIf { inViewer == null }?.let { check ->
+        val source = if (check.cloud) cloudMedia else gallery
+        DuplicatesDialog(
+            check = check,
+            existing = remember(source) { source.map { it.key }.toSet() },
+            onPlay = { item -> viewerItems = listOf(item); viewerIndex = 0 },
+            onDelete = { items -> if (check.cloud) cloudTrashItems = items else requestDelete(items) },
+            onDismiss = { duplicateJob?.cancel(); duplicateCheck = null }
         )
     }
 
