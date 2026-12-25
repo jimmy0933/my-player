@@ -930,26 +930,26 @@ private fun MediaTile(
     onSelect: () -> Unit
 ) {
     val context = LocalContext.current
-    // One quiet hover-like focus on the most recently played video.
+    // Clear mark on the most recently played video: thick mint frame and a "看到這" tag.
     // Fade in once when it appears; do not blink continuously or cover the thumbnail.
     var focused by remember(entry.key) { mutableStateOf(false) }
     LaunchedEffect(isLastPlayed, selectionMode) {
         focused = isLastPlayed && !selectionMode
     }
     val focusAlpha by animateFloatAsState(
-        targetValue = if (focused) .78f else 0f,
+        targetValue = if (focused) 1f else 0f,
         animationSpec = tween(durationMillis = 420),
         label = "last-played-hover"
     )
     val hoverShape = RoundedCornerShape(if (listMode) 11.dp else 9.dp)
     val hoverLift = Modifier.graphicsLayer {
-        translationY = -1.5.dp.toPx() * (focusAlpha / .78f)
-        shadowElevation = 7.dp.toPx() * (focusAlpha / .78f)
+        translationY = -1.5.dp.toPx() * focusAlpha
+        shadowElevation = 10.dp.toPx() * focusAlpha
         shape = hoverShape
         clip = false
     }
     val hoverOutline = Modifier.border(
-        1.5.dp, UiColors.Lavender.copy(alpha = focusAlpha), hoverShape
+        3.dp, UiColors.Mint.copy(alpha = focusAlpha), hoverShape
     )
     val hoverA11y = if (isLastPlayed) {
         Modifier.semantics { stateDescription = "最後播放的影片" }
@@ -1016,6 +1016,19 @@ private fun MediaTile(
                     maxLines = 1
                 )
             }
+            if (focusAlpha > 0f) {
+                Text(
+                    "看到這",
+                    color = UiColors.Background.copy(alpha = focusAlpha),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    modifier = Modifier.align(Alignment.BottomStart)
+                        .background(UiColors.Mint.copy(alpha = focusAlpha),
+                            RoundedCornerShape(topEnd = 8.dp))
+                        .padding(start = 7.dp, end = 7.dp, top = 2.dp, bottom = 3.dp)
+                )
+            }
             if (entry.isVideo) {
                 // Only the duration in the bottom-right corner. No size badge
                 // across the thumbnail; a soft, translucent backing preserves video.
@@ -1038,6 +1051,7 @@ private fun MediaTile(
                 .then(hoverLift)
                 .clip(RoundedCornerShape(11.dp))
                 .background(UiColors.Panel)
+                .background(UiColors.Mint.copy(alpha = .18f * focusAlpha))
                 .then(hoverOutline)
                 .then(hoverA11y)
                 .combinedClickable(onClick = onClick, onLongClick = onLongPress)
@@ -1046,7 +1060,9 @@ private fun MediaTile(
         ) {
             picture()
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                Text(entry.name, maxLines = 2, color = Color.White,
+                Text(entry.name, maxLines = 2,
+                    color = if (focused) UiColors.Mint else Color.White,
+                    fontWeight = if (focused) FontWeight.Bold else null,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(4.dp))

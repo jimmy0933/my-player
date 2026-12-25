@@ -225,7 +225,12 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · also find videos that look the same
+          # My Player v$VERSION · clearer mark on the last played video
+
+          - The video played last has a thick mint frame and a 看到這 tag; in
+            list view its row is tinted and its name is highlighted too.
+
+          ## v1.1.62 · also find videos that look the same
 
           - The duplicate check also lists 疑似重複: videos of the same length
             (within half a second) with the same pictures or name, such as
