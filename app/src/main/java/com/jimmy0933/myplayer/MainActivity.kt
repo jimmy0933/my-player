@@ -1241,10 +1241,13 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                         }
                     },
                     onPlaybackProgress = { positionMs, durationMs ->
-                        if (!CloudDrive.isCloud(displayed)) prefs.edit().putLong(
-                            "resume_position_${displayed.key}",
-                            PlayerMath.resumePosition(positionMs, durationMs)
-                        ).apply()
+                        if (!CloudDrive.isCloud(displayed)) {
+                            val key = "resume_position_${displayed.key}"
+                            val position = PlayerMath.resumePosition(positionMs, durationMs)
+                            // Finished videos need no entry: this file is rewritten as a whole.
+                            if (position > 0L) prefs.edit().putLong(key, position).apply()
+                            else if (prefs.contains(key)) prefs.edit().remove(key).apply()
+                        }
                     },
                     onPlaybackSettings = { showSettings = true },
                     progressScale = progressSize, progressOpacity = progressOpacity,
@@ -1300,6 +1303,9 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                     kind == "下載" -> downloadCloudFolder(path)
                     kind == "改名" -> cloudFolderRename = path
                     kind == "移動" || kind == "複製" -> cloudFolderMove = kind to path
+                    // Its next uploads would land in the deleted folder and vanish with it.
+                    browserMode == "雲端" && backupInfo?.state == WorkInfo.State.RUNNING ->
+                        notice = "正在備份，請等備份完成或取消後再刪除資料夾"
                     browserMode == "雲端" -> {
                         cloudTrashFolder = path
                         cloudTrashItems = cloudMedia.filter(::inside)
@@ -1610,6 +1616,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                     withCloud {
                         var removed = 0
                         val errors = mutableListOf<String>()
+                        var folderKept = false
                         withContext(Dispatchers.IO) {
                             // Tokens first (outside runCatching) so consent can be asked.
                             val tokens = (items.mapNotNull { it.cloudAccount } +
@@ -1629,12 +1636,20 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                                     .onFailure { errors += "${item.name}：${it.message}" }
                             }
                             if (trashFolder != null && errors.isEmpty()) runCatching {
-                                tokens.values.forEach { CloudDrive.trashFolder(it, trashFolder) }
+                                // The shown list may be old (another phone, a backup since then):
+                                // the folder goes only when nothing else is in it.
+                                val gone = items.map { it.key }.toSet()
+                                val now = CloudDrive.listAll(context)
+                                folderKept = now.unread.isNotEmpty() || now.items.any {
+                                    it.key !in gone && FolderNavigation.isInside(it.relativePath, trashFolder)
+                                }
+                                if (!folderKept) tokens.values.forEach { CloudDrive.trashFolder(it, trashFolder) }
                             }.onFailure { AppLog.w("Cloud", "雲端資料夾 ${AppLog.folder(trashFolder)} 移到垃圾桶失敗", it) }
                         }
                         selected = emptySet()
                         notice = (if (items.isEmpty()) "已刪除空的雲端資料夾" else "已從雲端刪除 $removed 個") +
-                            if (errors.isNotEmpty()) "，失敗 ${errors.size} 個" else ""
+                            (if (errors.isNotEmpty()) "，失敗 ${errors.size} 個" else "") +
+                            if (folderKept) "；資料夾裡還有其他檔案或無法確認，已保留" else ""
                         if (errors.isNotEmpty()) operationErrors = errors
                         loadCloud()
                     }

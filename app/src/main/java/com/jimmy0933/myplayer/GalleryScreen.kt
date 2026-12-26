@@ -123,9 +123,8 @@ fun GalleryScreen(
         context.getSharedPreferences("my_player_preferences", android.content.Context.MODE_PRIVATE)
     }
     // One shared decoder/cache for the gallery instead of one ImageLoader per tile.
-    val galleryLoader = remember(context) {
-        ImageLoader.Builder(context).components { add(VideoFrameDecoder.Factory()) }.build()
-    }
+    // Kept between visits: coming back from a video shows the thumbnails at once.
+    val galleryLoader = remember(context) { GalleryImages.loader(context) }
     val snackbar = remember { SnackbarHostState() }
     val selectionMode = GallerySelection.active(selected)
     val allFavorited = selectionMode && selected.all { it in favorites }
@@ -1326,4 +1325,12 @@ fun readableSize(size: Long): String = when {
     size >= 1_048_576L -> "%.1f MB".format(size / 1_048_576.0)
     size >= 1024 -> "%.1f KB".format(size / 1024.0)
     else -> "$size B"
+}
+
+private object GalleryImages {
+    @Volatile private var loader: ImageLoader? = null
+    fun loader(context: android.content.Context): ImageLoader = loader ?: synchronized(this) {
+        loader ?: ImageLoader.Builder(context.applicationContext)
+            .components { add(VideoFrameDecoder.Factory()) }.build().also { loader = it }
+    }
 }

@@ -82,7 +82,7 @@ fun ViewerScreen(
         // Drive backups stream with a Google token; local files play as before.
         if (media.isVideo) CloudDrive.newPlayer(context, media) else null
     }
-    // Shown over a cloud video while it cannot play; null = nothing wrong.
+    // Shown over a video while it cannot play; null = nothing wrong.
     var streamProblem by remember(media.key) { mutableStateOf<String?>(null) }
     DisposableEffect(player, media.key) {
         // Pending reconnect after a network error; cancelled with the player.
@@ -106,7 +106,8 @@ fun ViewerScreen(
                     val limit = if (error.errorCode ==
                         androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) 3 else 20
                     val cloud = CloudDrive.isCloud(media)
-                    if (cloud) streamProblem = "播放失敗，點畫面中央重試"
+                    streamProblem = if (cloud) "播放失敗，點畫面中央重試"
+                        else "播放失敗：檔案損壞，或手機不支援這種格式"
                     if (cloud && error.errorCode in 2000..2999 && recoveries < limit) {
                         recoveries++
                         streamProblem = "連線中斷，正在重新連線…"
@@ -249,7 +250,8 @@ fun ViewerScreen(
                 val positionToSave = if (player.playbackState == Player.STATE_ENDED) 0L
                     else currentMs
                 if (lastSavedPosition < 0L ||
-                    kotlin.math.abs(positionToSave - lastSavedPosition) >= 1_500L) {
+                    // Pausing and leaving save the exact position; this is for a sudden end.
+                    kotlin.math.abs(positionToSave - lastSavedPosition) >= 5_000L) {
                     onPlaybackProgress(positionToSave, length)
                     lastSavedPosition = positionToSave
                 }

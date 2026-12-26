@@ -225,7 +225,16 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · export and import settings
+          # My Player v$VERSION · review: safer cloud folder delete
+
+          - Deleting a cloud folder waits for a running backup, and keeps the folder if it
+            holds files that were not in the list, instead of removing them with it.
+          - A backup and the cloud tab can no longer both create the backup folder.
+          - Downloads recognise files Android has not indexed and do not fetch them twice.
+          - A phone video that cannot be played says so instead of staying black.
+          - Thumbnails stay in memory when returning from a video; fewer writes while playing.
+
+          ## v1.1.72 · export and import settings
 
           - 設定 → 設定備份 → 匯出設定 saves the cloud accounts and their order, favourites
             and player settings to Documents/MyPlayer. The file stays when the app is

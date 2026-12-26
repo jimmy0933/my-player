@@ -299,14 +299,24 @@ object CloudDrive {
     }
 
     /** Finds or creates the backup folder; Drive only shows folders this app made. */
-    fun folderId(token: String): String {
-        val query = "name = '$FOLDER_NAME' and mimeType = '$FOLDER_MIME' and trashed = false"
-        val found = jsonRequest("$API/files?q=${q(query)}&fields=files(id)&spaces=drive",
-            "GET", token, null).optJSONArray("files")
-        if (found != null && found.length() > 0) return found.getJSONObject(0).getString("id")
-        val created = jsonRequest("$API/files?fields=id", "POST", token, JSONObject()
-            .put("name", FOLDER_NAME).put("mimeType", FOLDER_MIME))
-        return created.getString("id")
+    fun folderId(token: String): String = findOrCreate(token,
+        "name = '$FOLDER_NAME' and mimeType = '$FOLDER_MIME' and trashed = false",
+        JSONObject().put("name", FOLDER_NAME).put("mimeType", FOLDER_MIME))
+
+    private val createLock = Any()
+
+    /**
+     * Id of the folder matching [query], made from [folder] if there is none. A backup
+     * and the cloud tab can both need a missing folder at once: only one of them may
+     * create it, and with several of the same name everyone uses the oldest.
+     */
+    private fun findOrCreate(token: String, query: String, folder: JSONObject): String {
+        fun find(): String? = jsonRequest(
+            "$API/files?q=${q(query)}&fields=files(id)&spaces=drive&orderBy=createdTime",
+            "GET", token, null).optJSONArray("files")?.optJSONObject(0)?.getString("id")
+        return find() ?: synchronized(createLock) {
+            find() ?: jsonRequest("$API/files?fields=id", "POST", token, folder).getString("id")
+        }
     }
 
     private fun quoteName(name: String) = name.replace("\\", "\\\\").replace("'", "\\'")
@@ -324,14 +334,10 @@ object CloudDrive {
             path = if (path.isEmpty()) part else "$path/$part"
             val known = cache[path]
             if (known != null) { parent = known; continue }
-            val query = "name = '${quoteName(part)}' and mimeType = '$FOLDER_MIME' " +
-                "and '$parent' in parents and trashed = false"
-            val found = jsonRequest("$API/files?q=${q(query)}&fields=files(id)",
-                "GET", token, null).optJSONArray("files")
-            parent = if (found != null && found.length() > 0) found.getJSONObject(0).getString("id")
-                else jsonRequest("$API/files?fields=id", "POST", token, JSONObject()
-                    .put("name", part).put("mimeType", FOLDER_MIME)
-                    .put("parents", org.json.JSONArray().put(parent))).getString("id")
+            parent = findOrCreate(token, "name = '${quoteName(part)}' and mimeType = '$FOLDER_MIME' " +
+                "and '$parent' in parents and trashed = false",
+                JSONObject().put("name", part).put("mimeType", FOLDER_MIME)
+                    .put("parents", org.json.JSONArray().put(parent)))
             cache[path] = parent
         }
         return parent
@@ -562,7 +568,12 @@ object CloudDrive {
     /** True if the restore folder already holds this file (same name and size). */
     fun existsLocally(media: LocalMedia, local: List<LocalMedia>): Boolean {
         val folder = restoreFolder(media)
-        return media.size > 0 && local.any {
+        if (media.size <= 0) return false
+        // The file itself too: Android's media list leaves out folders with .nomedia
+        // and files it has not indexed yet, which would then be downloaded again.
+        if (MediaOperations.hasAllFilesAccess() && java.io.File(java.io.File(
+                MediaOperations.storageRoot(), folder), media.name).length() == media.size) return true
+        return local.any {
             it.name == media.name && it.size == media.size &&
                 FolderNavigation.normalize(it.relativePath) == folder
         }
@@ -574,7 +585,7 @@ object CloudDrive {
         for (part in FolderNavigation.normalize(relativePath).split('/').filter { it.isNotEmpty() }) {
             val query = "name = '${quoteName(part)}' and mimeType = '$FOLDER_MIME' " +
                 "and '$parent' in parents and trashed = false"
-            val found = jsonRequest("$API/files?q=${q(query)}&fields=files(id)",
+            val found = jsonRequest("$API/files?q=${q(query)}&fields=files(id)&orderBy=createdTime",
                 "GET", token, null).optJSONArray("files")
             if (found == null || found.length() == 0) return
             parent = found.getJSONObject(0).getString("id")
