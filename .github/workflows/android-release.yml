@@ -225,7 +225,15 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · back up on Wi-Fi only
+          # My Player v$VERSION · main cloud account
+
+          - 設定 → 雲端帳號管理 → 主帳號: one Google account that holds only the app's settings
+            (list of backup accounts, favourites, player settings). New backups do not go there.
+          - Saved by itself after each change. After a reinstall or on a new phone, choose the
+            same main account to restore; each backup account may still need one tap to allow.
+          - Settings changed by another phone are never replaced without asking.
+
+          ## v1.1.74 · back up on Wi-Fi only
 
           - 設定 → 只用 Wi-Fi 備份和下載: backups and downloads wait for Wi-Fi, stop when it is
             lost and go on by themselves. Off by default. Playing cloud videos is not affected.

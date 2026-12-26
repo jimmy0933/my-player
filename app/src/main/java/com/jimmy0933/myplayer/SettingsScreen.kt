@@ -36,6 +36,8 @@ internal fun SettingsScreen(
     onCopyLog: () -> Unit,
     onClearLog: () -> Unit,
     onCloudAccounts: () -> Unit,
+    mainAccount: String?,
+    mainStatus: String,
     /** Takes effect at once, without 儲存. */
     wifiOnly: Boolean,
     onWifiOnly: (Boolean) -> Unit,
@@ -83,6 +85,10 @@ internal fun SettingsScreen(
                     SettingsCard {
                         SettingsRow(Icons.Default.Cloud, "雲端帳號管理",
                             if (cloudAccountCount == 0) "尚未新增帳號" else "$cloudAccountCount 個帳號 · 新增、排序、查看空間",
+                            onClick = onCloudAccounts)
+                        CardDivider()
+                        SettingsRow(Icons.Default.Star, "主雲端帳號",
+                            if (mainAccount == null) mainStatus else "$mainAccount\n$mainStatus",
                             onClick = onCloudAccounts)
                         CardDivider()
                         SettingsRow(Icons.Default.Wifi, "只用 Wi-Fi 備份和下載",

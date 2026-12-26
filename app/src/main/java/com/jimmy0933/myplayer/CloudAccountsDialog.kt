@@ -138,6 +138,13 @@ private val avatarColors = listOf(
 @Composable
 fun CloudAccountsDialog(
     accounts: List<String>,
+    /** The account that holds only the app's settings, and how saving there goes. */
+    mainAccount: String?,
+    mainStatus: String,
+    mainProblem: Boolean,
+    onChooseMain: () -> Unit,
+    onFixMain: () -> Unit,
+    onClearMain: () -> Unit,
     statuses: Map<String, AccountStatus>,
     onAdd: () -> Unit,
     onMove: (String, Int) -> Unit,
@@ -162,8 +169,8 @@ fun CloudAccountsDialog(
     }
     fun endDrag(handle: Boolean) { if (drag.end(handle)) onReorder(drag.order) }
     // The account new backups go to: the first connected one that is not full.
-    val active = drag.order.firstOrNull { statuses[it]?.let { s -> s.ready && !s.full } == true }
-    val known = accounts.mapNotNull { statuses[it] }.filter { it.ready }
+    val active = drag.order.firstOrNull { it != mainAccount && statuses[it]?.let { s -> s.ready && !s.full } == true }
+    val known = accounts.filter { it != mainAccount }.mapNotNull { statuses[it] }.filter { it.ready }
     val totalLimit = known.sumOf { it.limit ?: 0L }
     val totalUsage = known.sumOf { it.usage }
     val totalUsable = known.sumOf { if (it.limit == null) 0L else it.usable }
@@ -242,7 +249,38 @@ fun CloudAccountsDialog(
                             }
                         }
                     }
-                    item { SectionLabel("帳號（依備份順序，可拖動調整）") }
+                    // ---- Main account ----
+                    item {
+                        SectionLabel("主帳號（只存 App 設定，不放備份）")
+                        var menu by remember { mutableStateOf(false) }
+                        SettingsCard {
+                            SettingsRow(Icons.Default.Star, mainAccount ?: "選擇主帳號", mainStatus,
+                                tint = if (mainProblem) SettingsColors.Warning else UiColors.Mint,
+                                onClick = {
+                                    when {
+                                        mainAccount == null -> onChooseMain()
+                                        mainProblem -> onFixMain()
+                                        else -> menu = true
+                                    }
+                                },
+                                trailing = if (mainAccount == null) null else ({
+                                    Box {
+                                        IconButton(onClick = { menu = true }) {
+                                            Icon(Icons.Default.MoreVert, "主帳號選項", tint = UiColors.Subtle)
+                                        }
+                                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                            DropdownMenuItem(text = { Text("更換主帳號") },
+                                                leadingIcon = { Icon(Icons.Default.SwapHoriz, null) },
+                                                onClick = { menu = false; onChooseMain() })
+                                            DropdownMenuItem(text = { Text("取消主帳號") },
+                                                leadingIcon = { Icon(Icons.Default.Close, null) },
+                                                onClick = { menu = false; onClearMain() })
+                                        }
+                                    }
+                                }))
+                        }
+                    }
+                    item { SectionLabel("備份帳號（依備份順序，可拖動調整）") }
                     itemsIndexed(drag.order, key = { _, email -> email }) { index, email ->
                         val held = drag.dragged == email
                         AccountCard(
@@ -277,6 +315,7 @@ fun CloudAccountsDialog(
                             index = index, count = drag.order.size, email = email,
                             status = statuses[email] ?: AccountStatus(),
                             active = email == active,
+                            main = email == mainAccount,
                             onMove = { onMove(email, it) },
                             onReconnect = { onReconnect(email) },
                             onRemove = { removing = email }
@@ -341,7 +380,7 @@ fun CloudAccountsDialog(
 @Composable
 private fun AccountCard(
     modifier: Modifier, handle: Modifier, held: Boolean,
-    index: Int, count: Int, email: String, status: AccountStatus, active: Boolean,
+    index: Int, count: Int, email: String, status: AccountStatus, active: Boolean, main: Boolean,
     onMove: (Int) -> Unit, onReconnect: () -> Unit, onRemove: () -> Unit
 ) {
     var menu by remember { mutableStateOf(false) }
@@ -350,6 +389,7 @@ private fun AccountCard(
         status.loading -> "讀取中" to UiColors.Subtle
         status.needsAuth -> "需重新連結" to SettingsColors.Warning
         status.error != null -> "無法讀取" to SettingsColors.Danger
+        main -> "主帳號 · 不放新備份" to UiColors.Subtle
         status.full -> "已滿" to SettingsColors.Danger
         active -> "備份中使用" to UiColors.Mint
         else -> "待用" to UiColors.Lavender
@@ -429,7 +469,7 @@ private fun AccountCard(
                             color = UiColors.Subtle, fontSize = 13.sp, modifier = Modifier.weight(1f)
                         )
                         Text(
-                            if (status.limit == null) "無上限" else "可備份 ${readableSize(status.usable)}",
+                            if (main) "" else if (status.limit == null) "無上限" else "可備份 ${readableSize(status.usable)}",
                             color = if (status.full) SettingsColors.Danger else Color.White,
                             fontSize = 13.sp, fontWeight = FontWeight.SemiBold
                         )

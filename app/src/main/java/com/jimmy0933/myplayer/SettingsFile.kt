@@ -26,7 +26,8 @@ internal data class SavedSettings(
     val playButton: Boolean = false,
     val sort: String = "最新",
     val listMode: Boolean = false,
-    val wifiOnly: Boolean = false
+    val wifiOnly: Boolean = false,
+    val mainAccount: String = ""
 ) {
     fun toJson(): String = JSONObject()
         .put("app", APP).put("format", FORMAT)
@@ -46,7 +47,7 @@ internal data class SavedSettings(
         .put("progressHideDelay", progressHideDelay)
         .put("playButton", playButton)
         .put("sort", sort).put("listMode", listMode)
-        .put("wifiOnly", wifiOnly)
+        .put("wifiOnly", wifiOnly).put("mainAccount", mainAccount)
         .toString(2)
 
     /**
@@ -95,7 +96,8 @@ internal data class SavedSettings(
                 progressHideDelay = json.optInt("progressHideDelay", none.progressHideDelay),
                 playButton = json.optBoolean("playButton"),
                 sort = json.optString("sort", none.sort), listMode = json.optBoolean("listMode"),
-                wifiOnly = json.optBoolean("wifiOnly")
+                wifiOnly = json.optBoolean("wifiOnly"),
+                mainAccount = json.optString("mainAccount")
             )
         }
 
@@ -119,7 +121,7 @@ internal object SettingsFile {
     /** Preferences whose change makes the file out of date. */
     val watched = setOf("cloud_accounts", "favorites", "favorite_folders", "progress_size",
         "progress_opacity", "progress_bottom_offset", "progress_hide_delay_seconds",
-        "progress_play_button", "sort", "list", TransferNetwork.WIFI_ONLY, LINKED)
+        "progress_play_button", "sort", "list", TransferNetwork.WIFI_ONLY, MainAccount.EMAIL, LINKED)
 
     val file: File get() = File(MediaOperations.storageRoot(), "$PLACE/$NAME")
 
@@ -144,8 +146,9 @@ internal object SettingsFile {
         val prefs = context.getSharedPreferences("my_player_preferences", Context.MODE_PRIVATE)
         val local = gallery.associateBy { it.key }
         // Files not visible right now (no permission, SD card out) keep their earlier details.
-        val earlier = if (exists()) runCatching { read(file.inputStream()) }.getOrNull()
-            ?.favorites.orEmpty().associateBy { it.key } else emptyMap()
+        val earlier = listOf(MainAccount.copy(context), file).filter { it.canRead() }.flatMap {
+            runCatching { read(it.inputStream()) }.getOrNull()?.favorites.orEmpty()
+        }.filter { it.name.isNotEmpty() }.associateBy { it.key }
         return SavedSettings(
             accounts = CloudDrive.accounts(context),
             favorites = prefs.getStringSet("favorites", emptySet()).orEmpty().map { key ->
@@ -160,7 +163,8 @@ internal object SettingsFile {
             playButton = prefs.getBoolean("progress_play_button", false),
             sort = prefs.getString("sort", null) ?: "最新",
             listMode = prefs.getBoolean("list", false),
-            wifiOnly = TransferNetwork.wifiOnly(context)
+            wifiOnly = TransferNetwork.wifiOnly(context),
+            mainAccount = MainAccount.email(context).orEmpty()
         )
     }
 

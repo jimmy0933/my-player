@@ -593,6 +593,46 @@ object CloudDrive {
         jsonRequest("$API/files/$parent?fields=id", "PATCH", token, JSONObject().put("trashed", true))
     }
 
+    // ---- The app's settings in the main account, see MainAccount. ----
+
+    /** Id and MD5 of the settings file, the newest if there are several. */
+    internal fun findSettings(token: String): Pair<String, String>? {
+        val query = "name = '${SettingsFile.NAME}' and mimeType = 'application/json' and trashed = false"
+        return jsonRequest("$API/files?q=${q(query)}&fields=files(id,md5Checksum)&spaces=drive" +
+            "&orderBy=modifiedTime%20desc", "GET", token, null)
+            .optJSONArray("files")?.optJSONObject(0)
+            ?.let { it.getString("id") to it.optString("md5Checksum") }
+    }
+
+    internal fun readSettings(token: String, id: String): String {
+        val connection = open("$API/files/$id?alt=media", "GET", token)
+        try { return connection.readBody() } finally { connection.disconnect() }
+    }
+
+    /** Replaces file [id], or creates it complete in one request so it is never left empty. */
+    internal fun writeSettings(token: String, id: String?, text: String) {
+        val boundary = "myplayer-${java.util.UUID.randomUUID()}"
+        val connection = if (id != null) open("$UPLOAD/$id?uploadType=media&fields=id", "PATCH", token)
+            else open("$UPLOAD?uploadType=multipart&fields=id", "POST", token)
+        val body = if (id != null) text else settingsBody(boundary, JSONObject()
+            .put("name", SettingsFile.NAME).put("mimeType", "application/json")
+            .put("parents", org.json.JSONArray().put(folderId(token))).toString(), text)
+        try {
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", if (id != null) "application/json; charset=UTF-8"
+                else "multipart/related; boundary=$boundary")
+            connection.outputStream.use { it.write(body.toByteArray()) }
+            connection.readBody()
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    internal fun settingsBody(boundary: String, metadata: String, text: String): String =
+        listOf(metadata, text).joinToString("") {
+            "--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$it\r\n"
+        } + "--$boundary--\r\n"
+
     /** Moves the backup to Drive's trash (recoverable there for 30 days). */
     fun trash(token: String, media: LocalMedia) {
         val id = media.uri.pathSegments.lastOrNull() ?: return

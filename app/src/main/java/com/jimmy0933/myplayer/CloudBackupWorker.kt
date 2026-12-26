@@ -58,6 +58,7 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
         @Volatile private var active = false
         private val running = Mutex()
         private const val MAX_ATTEMPTS = 8
+        const val ONLY_MAIN = "主帳號只存設定，請再新增一個放備份的帳號"
 
         /**
          * Continues the queue now, also when a retry is still waiting for its delay.
@@ -136,6 +137,8 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
         if (accounts.isEmpty()) {
             return Result.failure(workDataOf(ERROR to "請先在「雲端」分頁新增 Google 帳號"))
         }
+        val main = MainAccount.email(context)
+        if (accounts.all { it == main }) return Result.failure(workDataOf(ERROR to ONLY_MAIN))
         val slots = mutableListOf<Slot>()
         val cloud = mutableListOf<LocalMedia>()
         var networkTrouble = false
@@ -222,6 +225,8 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
                     val started = UploadSessions.get(context, item.key)?.account
                     for (slot in slots.sortedBy { it.email != started }) {
                         if (slot.usable < item.size) continue
+                        // The main account holds settings only.
+                        if (slot.email == main && slot.email != started) continue
                         try {
                             // Network hiccups (timeouts, dropped sockets) get two more
                             // tries; Google's own errors are handled below.
