@@ -88,6 +88,39 @@ object PlayerMath {
     fun streamBufferBytes(maxHeap: Long): Int =
         (maxHeap / 4).coerceIn(48L * 1024 * 1024, 160L * 1024 * 1024).toInt()
 
+    /** Bytes to preload for [seconds] of video plus an index at the start of the file. */
+    fun prefetchBytes(size: Long, durationMs: Long, seconds: Int, limit: Long): Long {
+        if (durationMs <= 0L) return minOf(size, limit)
+        val index = 256L * 1024 + durationMs / 1000 * 700
+        val video = (size.toDouble() / durationMs * 1000 * seconds).toLong()
+        return (index + video).coerceIn(1536L * 1024, limit).coerceAtMost(size)
+    }
+
+    /**
+     * Where an MP4 keeps its index, read from the file's first bytes: 0 = before
+     * the video data, else the offset right behind it. Null = not recognised.
+     */
+    fun mp4IndexAt(start: ByteArray): Long? {
+        fun number(at: Int, count: Int): Long {
+            var value = 0L
+            for (i in at until at + count) value = (value shl 8) or (start[i].toLong() and 0xff)
+            return value
+        }
+        var at = 0L
+        while (at + 16 <= start.size) {
+            val pos = at.toInt()
+            val type = String(start, pos + 4, 4, Charsets.ISO_8859_1)
+            if (type == "moov") return 0L
+            val short = number(pos, 4)
+            val length = if (short == 1L) number(pos + 8, 8) else short
+            if (length < 8) return null
+            if (type == "mdat") return at + length
+            if (pos == 0 && type != "ftyp") return null
+            at += length
+        }
+        return null
+    }
+
     fun durationLabel(milliseconds: Long): String {
         val seconds = milliseconds.coerceAtLeast(0) / 1000
         return if (seconds >= 3600)

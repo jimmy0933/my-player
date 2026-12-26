@@ -44,6 +44,31 @@ class MainActivity : ComponentActivity() {
     private var externalVideoRequest by mutableStateOf<ExternalVideoRequest?>(null)
     private var nextExternalRequestId = 0
 
+    private val networkChanges = object : android.net.ConnectivityManager.NetworkCallback() {
+        private var current: android.net.Network? = null
+        override fun onAvailable(network: android.net.Network) {
+            if (current != null && current != network) CloudDrive.dropIdleConnections()
+            current = network
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        CloudDrive.dropIdleConnections()
+        runCatching {
+            getSystemService(android.net.ConnectivityManager::class.java)
+                .registerDefaultNetworkCallback(networkChanges)
+        }
+    }
+
+    override fun onStop() {
+        runCatching {
+            getSystemService(android.net.ConnectivityManager::class.java)
+                .unregisterNetworkCallback(networkChanges)
+        }
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppLog.init(this)
@@ -950,14 +975,21 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         val neighbors = listOf(viewerIndex + 1, viewerIndex - 1)
             .mapNotNull { items.getOrNull(it) }.filter { CloudDrive.isCloud(it) }
         if (neighbors.isEmpty()) return@LaunchedEffect
-        delay(1_500)
+        delay(600)
         withContext(Dispatchers.IO) {
-            for (item in neighbors) {
-                // The video on screen gets the whole connection until it has a reserve.
-                while (isActive && CloudImages.playerBusy) delay(500)
-                if (!isActive) break
-                runCatching { CloudImages.prefetch(context, item) }
-                    .onFailure { AppLog.w("Prefetch", "預先載入失敗：${item.name}：${it.message}") }
+            // A token may take Google seconds: have it before the swipe.
+            neighbors.forEach { runCatching { CloudDrive.tokenFor(context, it) } }
+            // First what both need to start at once, then a longer piece of each.
+            for (seconds in listOf(5, 25)) for (item in neighbors) {
+                do {
+                    // The video on screen gets the whole connection until it has a reserve.
+                    while (isActive && CloudImages.playerBusy) delay(200)
+                    if (!isActive) break
+                    val complete = runCatching {
+                        CloudImages.prefetch(context, item, seconds) { isActive && !CloudImages.playerBusy }
+                    }.onFailure { AppLog.w("Prefetch", "預先載入失敗：${item.name}：${it.message}") }
+                        .getOrDefault(true)
+                } while (!complete)
             }
         }
     }

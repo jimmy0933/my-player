@@ -22,7 +22,21 @@ object CloudImages {
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .pingInterval(10, TimeUnit.SECONDS)
+            .dns(RememberingDns)
             .build()
+    }
+
+    /**
+     * Phones sometimes fail a single name lookup while online. The last good
+     * addresses are used then, so a video does not wait for the next retry.
+     */
+    private object RememberingDns : okhttp3.Dns {
+        private val known = java.util.concurrent.ConcurrentHashMap<String, List<java.net.InetAddress>>()
+        override fun lookup(hostname: String): List<java.net.InetAddress> = try {
+            okhttp3.Dns.SYSTEM.lookup(hostname).also { known[hostname] = it }
+        } catch (e: java.net.UnknownHostException) {
+            known[hostname] ?: throw e
+        }
     }
 
     /** The video on screen is still filling its buffer: preloading must wait. */
@@ -70,10 +84,14 @@ object CloudImages {
                 ?.let { addHeader(ACCOUNT_HEADER, it) }
         }.build()
 
-    /** Loads the item into the caches ahead of time (photos and video starts). */
-    fun prefetch(context: Context, media: LocalMedia) {
-        if (!CloudDrive.isCloud(media)) return
-        if (media.isVideo) CloudDrive.prefetchVideo(context, media)
-        else loader(context).enqueue(request(context, media))
+    /**
+     * Loads the item into the caches ahead of time (photos and [seconds] of a video).
+     * False when [keepGoing] stopped it before the end.
+     */
+    fun prefetch(context: Context, media: LocalMedia, seconds: Int, keepGoing: () -> Boolean): Boolean {
+        if (!CloudDrive.isCloud(media)) return true
+        if (media.isVideo) return CloudDrive.prefetchVideo(context, media, seconds, keepGoing)
+        loader(context).enqueue(request(context, media))
+        return true
     }
 }

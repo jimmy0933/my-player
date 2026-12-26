@@ -76,4 +76,26 @@ class BackupStateTest {
         org.junit.Assert.assertEquals(listOf(1_000L, 10_000L, 25_000L, 50_000L, 75_000L), VideoFrames.times(100_000))
         assertTrue(VideoFrames.times(1_000).all { it in 0..999 })
     }
+
+    private fun box(type: String, size: Int) =
+        java.nio.ByteBuffer.allocate(8).putInt(size).put(type.toByteArray()).array()
+
+    @org.junit.Test
+    fun findsMp4Index() {
+        val ftyp = box("ftyp", 24) + ByteArray(16)
+        org.junit.Assert.assertEquals(0L, PlayerMath.mp4IndexAt(ftyp + box("moov", 900) + ByteArray(40)))
+        org.junit.Assert.assertEquals(5_024L, PlayerMath.mp4IndexAt(ftyp + box("mdat", 5_000) + ByteArray(40)))
+        val large = box("mdat", 1) + java.nio.ByteBuffer.allocate(8).putLong(6_000_000_000L).array()
+        org.junit.Assert.assertEquals(6_000_000_024L, PlayerMath.mp4IndexAt(ftyp + large))
+        org.junit.Assert.assertNull(PlayerMath.mp4IndexAt(ByteArray(64)))
+        org.junit.Assert.assertNull(PlayerMath.mp4IndexAt(ByteArray(3)))
+    }
+
+    @org.junit.Test
+    fun prefetchFollowsBitrate() {
+        val mb = 1024L * 1024
+        org.junit.Assert.assertEquals(1536L * 1024, PlayerMath.prefetchBytes(10 * mb, 60_000, 5, 10 * mb))
+        org.junit.Assert.assertEquals(mb, PlayerMath.prefetchBytes(mb, 60_000, 5, 10 * mb))
+        org.junit.Assert.assertEquals(10 * mb, PlayerMath.prefetchBytes(9_000 * mb, 600_000, 25, 10 * mb))
+    }
 }

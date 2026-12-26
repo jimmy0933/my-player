@@ -225,7 +225,16 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · cloud videos start and recover faster
+          # My Player v$VERSION · fewer long waits before a cloud video starts
+
+          - A failed name lookup uses the last known address, and connections left
+            over from another network are dropped instead of waited for.
+          - The next and previous video are made ready sooner, including the whole
+            index of long films; preloading stops at once when a video needs the network.
+          - The debug log says which step made a start slow, and thumbnails no
+            longer fill it while the phone is offline.
+
+          ## v1.1.66 · cloud videos start and recover faster
 
           - Cloud videos start after 0.7 s of buffer (was 1.5 s) and go on after
             a stall with 2 s (was 4 s); the next video reuses an open connection.

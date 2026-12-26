@@ -751,12 +751,13 @@ private class StreamStats(private val media: LocalMedia) : Player.Listener {
 
     fun log() {
         val mbps = if (media.durationMs > 0) media.size * 8.0 / media.durationMs / 1000 else 0.0
-        AppLog.i("Player", "雲端播放統計 ${media.name}：%.1f Mbps，首畫面 %d ms，卡頓 %d 次共 %d ms，跳轉 %d 次平均 %d ms"
-            .format(mbps, firstPicture, stalls, stallMs, seeks, if (seeks > 0) seekMs / seeks else 0L))
+        AppLog.i("Player", "雲端播放統計 ${media.name}：%.1f Mbps，首畫面 %s，卡頓 %d 次共 %d ms，跳轉 %d 次平均 %d ms"
+            .format(mbps, if (firstPicture >= 0) "$firstPicture ms"
+                else "未出現（等了 ${android.os.SystemClock.elapsedRealtime() - opened} ms）", stalls, stallMs, seeks, if (seeks > 0) seekMs / seeks else 0L))
     }
 }
 
-private fun isOnline(context: android.content.Context): Boolean {
+internal fun isOnline(context: android.content.Context): Boolean {
     val manager = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return true
     return manager.getNetworkCapabilities(manager.activeNetwork)
         ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true

@@ -966,8 +966,11 @@ object CloudDrive {
         val authorized = ResolvingDataSource.Factory(http) { spec ->
             // tokenFor returns the remembered token without a Play services call
             // while it is fresh, so this only waits when the token must be renewed.
+            val asked = android.os.SystemClock.elapsedRealtime()
             val value = runCatching { tokenFor(context, media) }.getOrNull()
                 ?: cachedToken(media.cloudAccount)
+            val waited = android.os.SystemClock.elapsedRealtime() - asked
+            if (waited > SLOW_MS) AppLog.i("Player", "開播慢：等 Google 權杖 $waited ms")
             if (value == null) spec
             else spec.withAdditionalHeaders(mapOf("Authorization" to "Bearer $value"))
         }
@@ -981,27 +984,58 @@ object CloudDrive {
 
     /**
      * Blocking: downloads the start (and, for MP4s whose index is at the end,
-     * the last part) of a Drive video into the disk cache, so swiping to it
+     * that index) of a Drive video into the disk cache, so swiping to it
      * starts playing at once. Already-cached bytes are not downloaded again.
+     * [seconds] of video are loaded. Stops early once [keepGoing] says no;
+     * returns whether everything was loaded.
      */
     @OptIn(UnstableApi::class)
-    fun prefetchVideo(context: Context, media: LocalMedia) {
+    fun prefetchVideo(context: Context, media: LocalMedia, seconds: Int, keepGoing: () -> Boolean): Boolean {
         // Unknown size: an open-ended range would download the whole video.
-        if (!isCloud(media) || !media.isVideo || media.size <= 0) return
+        if (!isCloud(media) || !media.isVideo || media.size <= 0) return true
         val source = cacheFactory(context, media, CloudImages.http).createDataSource()
         val metered = context.getSystemService(android.net.ConnectivityManager::class.java)
             ?.isActiveNetworkMetered != false
-        val head = (if (metered) 4L else 10L) * 1024 * 1024
-        val tail = 1L * 1024 * 1024
-        val ranges = buildList {
-            add(0L to minOf(head, media.size))
-            if (media.size > head + tail) add(media.size - tail to tail)
-        }
-        for ((position, length) in ranges) {
+        val mb = 1024L * 1024
+        fun load(position: Long, length: Long): Boolean {
+            if (length <= 0) return true
+            if (!keepGoing()) return false
             val spec = androidx.media3.datasource.DataSpec.Builder()
                 .setUri(media.uri).setPosition(position).setLength(length).build()
-            androidx.media3.datasource.cache.CacheWriter(source, spec, null, null).cache()
+            var writer: androidx.media3.datasource.cache.CacheWriter? = null
+            var stopped = false
+            writer = androidx.media3.datasource.cache.CacheWriter(source, spec, null) { _, _, _ ->
+                if (!stopped && !keepGoing()) { stopped = true; writer?.cancel() }
+            }
+            try {
+                writer.cache()
+            } catch (e: java.io.InterruptedIOException) {
+                if (stopped) return false
+                throw e
+            }
+            return true
         }
+        val head = PlayerMath.prefetchBytes(media.size, media.durationMs, seconds,
+            (if (metered) 4 else 10) * mb)
+        if (!load(0L, head)) return false
+        // The first bytes tell where an MP4 keeps its index.
+        val start = ByteArray(minOf(4096L, media.size).toInt())
+        var filled = 0
+        try {
+            source.open(androidx.media3.datasource.DataSpec.Builder().setUri(media.uri)
+                .setPosition(0L).setLength(start.size.toLong()).build())
+            while (filled < start.size) {
+                val read = source.read(start, filled, start.size - filled)
+                if (read < 0) break
+                filled += read
+            }
+        } finally {
+            source.close()
+        }
+        val index = PlayerMath.mp4IndexAt(start.copyOf(filled)) ?: (media.size - mb)
+        val from = maxOf(index, head)
+        // An index is a few MB even for a long film; anything larger is not one.
+        return load(from, minOf(media.size - from, (if (metered) 4 else 10) * mb))
     }
 
     /**
@@ -1011,7 +1045,50 @@ object CloudDrive {
     private val playerClients by lazy {
         List(2) {
             CloudImages.http.newBuilder()
+                // A dead connection is given up after seconds; the retry opens a new one.
+                .connectTimeout(6, TimeUnit.SECONDS)
+                .readTimeout(6, TimeUnit.SECONDS)
+                .eventListenerFactory { SlowRequests() }
                 .connectionPool(okhttp3.ConnectionPool(1, 3, TimeUnit.MINUTES)).build()
+        }
+    }
+
+    /** After a network change or a long pause, old connections may be dead without notice. */
+    fun dropIdleConnections() {
+        // Closing sockets is network work: not allowed on the UI thread.
+        kotlin.concurrent.thread {
+            runCatching {
+                CloudImages.http.connectionPool.evictAll()
+                playerClients.forEach { it.connectionPool.evictAll() }
+            }
+        }
+    }
+
+    private const val SLOW_MS = 1_500L
+
+    /** Writes to the debug log which step made a video request slow. */
+    private class SlowRequests : okhttp3.EventListener() {
+        private fun now() = android.os.SystemClock.elapsedRealtime()
+        private var started = 0L
+        private var dnsAt = 0L
+        private var dnsMs = 0L
+        private var connectAt = 0L
+        private var connectMs = -1L
+        private var sentAt = 0L
+        override fun callStart(call: okhttp3.Call) { started = now() }
+        override fun dnsStart(call: okhttp3.Call, domainName: String) { dnsAt = now() }
+        override fun dnsEnd(call: okhttp3.Call, domainName: String,
+            inetAddressList: List<java.net.InetAddress>) { dnsMs += now() - dnsAt }
+        override fun connectStart(call: okhttp3.Call, inetSocketAddress: java.net.InetSocketAddress,
+            proxy: java.net.Proxy) { if (connectAt == 0L) connectAt = now() }
+        override fun connectEnd(call: okhttp3.Call, inetSocketAddress: java.net.InetSocketAddress,
+            proxy: java.net.Proxy, protocol: okhttp3.Protocol?) { connectMs = now() - connectAt }
+        override fun requestHeadersStart(call: okhttp3.Call) { sentAt = now() }
+        override fun responseHeadersStart(call: okhttp3.Call) {
+            val total = now() - started
+            if (total > SLOW_MS) AppLog.i("Player", "開播慢：連線共 $total ms（查網址 $dnsMs，" +
+                (if (connectMs >= 0) "新連線 $connectMs" else "沿用連線") +
+                "，等 Google 回應 ${now() - sentAt}）")
         }
     }
     private val nextClient = java.util.concurrent.atomic.AtomicInteger()
@@ -1031,6 +1108,8 @@ object CloudDrive {
                 forgetToken(refused.dataSpec.httpRequestHeaders["Authorization"].orEmpty()
                     .removePrefix("Bearer "))
             }
+            AppLog.w("Player", "讀取失敗第 ${loadErrorInfo.errorCount} 次（等了 " +
+                "${loadErrorInfo.loadEventInfo.loadDurationMs} ms），重試：${loadErrorInfo.exception.message}")
             return super.getRetryDelayMsFor(loadErrorInfo)
         }
     }

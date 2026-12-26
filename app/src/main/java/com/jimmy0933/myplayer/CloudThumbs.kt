@@ -42,6 +42,8 @@ object CloudThumbs {
 
     suspend fun load(context: Context, media: LocalMedia): File? = withContext(Dispatchers.IO) {
         cached(context, media)?.let { return@withContext it }
+        // Without a network every thumbnail would fail and fill the debug log.
+        if (!isOnline(context)) return@withContext uncheckedFile(context, media).takeIf { it.length() > 0 }
         limit.withPermit {
             cached(context, media)?.let { return@withPermit it }
             val old = uncheckedFile(context, media)
@@ -75,7 +77,15 @@ object CloudThumbs {
         }
     }
 
+    @Volatile private var lookupLoggedAt = 0L
+
     private fun log(media: LocalMedia, step: String, error: Throwable) {
+        if (error is java.net.UnknownHostException) {
+            // The same for every file: one line a minute is enough.
+            val now = System.currentTimeMillis()
+            if (now - lookupLoggedAt < 60_000) return
+            lookupLoggedAt = now
+        }
         // Once per file per app run, to keep the log readable.
         if (synchronized(failedOnce) { failedOnce.add("${fileId(media)}|$step") }) {
             AppLog.w("Thumb", "$step 失敗：${media.name}（${media.mime}）：${error.message}")
