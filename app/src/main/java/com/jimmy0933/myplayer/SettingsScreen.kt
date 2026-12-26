@@ -36,6 +36,10 @@ internal fun SettingsScreen(
     onCopyLog: () -> Unit,
     onClearLog: () -> Unit,
     onCloudAccounts: () -> Unit,
+    /** Whether the settings file is kept up to date; null before the first export. */
+    settingsFileStatus: String?,
+    onExportSettings: () -> Unit,
+    onImportSettings: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (Float, Float, Int, Float, Boolean) -> Unit,
     onRequestManage: () -> Unit
@@ -79,6 +83,20 @@ internal fun SettingsScreen(
                             onClick = onCloudAccounts)
                     }
                     Text("只有你選擇「備份到 Google 雲端」的檔案會上傳到雲端硬碟的「${CloudDrive.FOLDER_NAME}」資料夾。",
+                        color = UiColors.Subtle, fontSize = 12.sp, lineHeight = 17.sp,
+                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp))
+
+                    // ---- Settings file ----
+                    SectionLabel("設定備份")
+                    SettingsCard {
+                        SettingsRow(Icons.Default.Upload, "匯出設定",
+                            settingsFileStatus ?: "雲端帳號、收藏與播放器設定，移除 App 後仍保留",
+                            onClick = onExportSettings)
+                        CardDivider()
+                        SettingsRow(Icons.Default.Download, "匯入設定",
+                            "重新安裝或換手機後，還原匯出的設定", onClick = onImportSettings)
+                    }
+                    Text("存在手機的 ${SettingsFile.PLACE}。檔案含帳號 email，不含密碼與登入權杖。",
                         color = UiColors.Subtle, fontSize = 12.sp, lineHeight = 17.sp,
                         modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp))
 

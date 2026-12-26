@@ -225,7 +225,16 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · much smaller APK
+          # My Player v$VERSION · export and import settings
+
+          - 設定 → 設定備份 → 匯出設定 saves the cloud accounts and their order, favourites
+            and player settings to Documents/MyPlayer. The file stays when the app is
+            removed and is kept up to date after the first export.
+          - After reinstalling, My Player offers to restore it once it has all-files
+            access; 匯入設定 also works without it, or with a file from another phone.
+          - The file holds account emails, but no passwords or sign-in tokens.
+
+          ## v1.1.71 · much smaller APK
 
           - Library code and resources the app does not use are left out of the APK.
             No features change. If something stops working after this update, tell

@@ -141,4 +141,40 @@ class BackupStateTest {
         org.junit.Assert.assertEquals("a/.hidden", FolderNavigation.normalize("a/.hidden"))
         org.junit.Assert.assertEquals("", FolderNavigation.normalize("/"))
     }
+
+    private val savedSettings = SavedSettings(
+        accounts = listOf("b@example.com", "a@example.com"),
+        favorites = listOf(
+            SavedFavorite("content://media/1", "Movies", "a.mp4", 10),
+            SavedFavorite("https://www.googleapis.com/drive/v3/files/x?alt=media")),
+        favoriteFolders = setOf("DCIM/旅行"), progressSize = 1.5f, progressOpacity = .5f,
+        progressBottomOffset = 12f, progressHideDelay = 3, playButton = true, sort = "名稱", listMode = true)
+
+    @Test
+    fun settingsFileKeepsEverythingAndRejectsOtherFiles() {
+        org.junit.Assert.assertEquals(savedSettings, SavedSettings.parse(savedSettings.toJson()))
+        listOf("", "not json", "{}", "{\"app\":\"MyPlayer\",\"format\":99}").forEach {
+            assertTrue(runCatching { SavedSettings.parse(it) }.exceptionOrNull() is java.io.IOException)
+        }
+        org.junit.Assert.assertEquals(listOf("b", "a", "c"),
+            SavedSettings.mergeAccounts(listOf("b", "a"), listOf("a", "c")))
+    }
+
+    @Test
+    fun importedFavoritesFindTheSameFileOnAnotherPhone() {
+        fun file(key: String, folder: String, name: String, size: Long) =
+            SavedSettings.LocalFile("content://media/$key", folder, name, size)
+        fun local(vararg files: SavedSettings.LocalFile) = savedSettings.favoriteKeys(files.toList())
+            .filter { it.startsWith("content") }
+        val same = listOf("content://media/7")
+        // Number reused by another file: the real one is found by folder, name and size.
+        org.junit.Assert.assertEquals(same, local(file("1", "Movies", "z.mp4", 99),
+            file("7", "Movies", "a.mp4", 10), file("8", "Other", "a.mp4", 10)))
+        // Copied to a different folder.
+        org.junit.Assert.assertEquals(same, local(file("7", "Other", "a.mp4", 10)))
+        // Two possible files elsewhere, or none: not guessed.
+        assertTrue(local(file("7", "X", "a.mp4", 10), file("8", "Y", "a.mp4", 10)).isEmpty())
+        assertTrue(local().isEmpty())
+        assertTrue(savedSettings.favoriteKeys(emptyList()).single().startsWith("https://"))
+    }
 }

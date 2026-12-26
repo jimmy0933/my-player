@@ -36,6 +36,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -429,6 +430,147 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             if (listing.errors.isNotEmpty()) notice = "部分帳號讀取失敗：${listing.errors.first()}"
             // Ask to reconnect the first expired account; the list reloads afterwards.
             listing.needAuth.firstOrNull()?.let { throw it }
+        }
+    }
+    // ---- Settings file: survives removing the app, see SettingsFile. ----
+    var settingsFileVersion by remember { mutableIntStateOf(0) }
+    // Read settings waiting for the user's yes, and whether they came from the usual place.
+    var settingsImport by remember { mutableStateOf<Pair<SavedSettings, Boolean>?>(null) }
+    var resumed by remember { mutableIntStateOf(0) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        resumed++
+        onPauseOrDispose { }
+    }
+    fun tell(message: String) {
+        notice = message
+        // The settings screen covers the notice line.
+        android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
+    }
+    DisposableEffect(Unit) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key in SettingsFile.watched) settingsFileVersion++
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    LaunchedEffect(settingsFileVersion, loading, resumed) {
+        if (loading || openedExternally || !prefs.getBoolean(SettingsFile.LINKED, false)) return@LaunchedEffect
+        delay(1500) // several quick changes become one write
+        val items = gallery
+        withContext(Dispatchers.IO) {
+            if (MediaOperations.hasAllFilesAccess()) runCatching {
+                SettingsFile.save(SettingsFile.collect(context, items), keepOld = false)
+            }.onFailure { AppLog.w("Settings", "設定檔更新失敗", it) }
+        }
+    }
+    // A fresh install that can see an earlier settings file offers to restore it.
+    LaunchedEffect(loading, resumed) {
+        if (loading || openedExternally || settingsImport != null ||
+            prefs.getBoolean(SettingsFile.LINKED, false) || prefs.getBoolean(SettingsFile.DECLINED, false) ||
+            CloudDrive.accounts(context).isNotEmpty() || favorites.isNotEmpty()) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            if (!SettingsFile.exists()) null
+            else runCatching { SettingsFile.read(SettingsFile.file.inputStream()) }
+                .onFailure { AppLog.w("Settings", "讀取設定檔失敗", it) }.getOrNull()
+        }?.let { settingsImport = it to true }
+    }
+    val exportSettingsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) scope.launch {
+            val items = gallery
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val text = SettingsFile.collect(context, items).toJson()
+                    (context.contentResolver.openOutputStream(uri, "wt")
+                        ?: throw java.io.IOException("無法寫入檔案")).use { it.write(text.toByteArray()) }
+                }
+            }.onSuccess { tell("已匯出設定") }
+                .onFailure { AppLog.w("Settings", "匯出設定失敗", it); tell("匯出設定失敗：${it.message}") }
+        }
+    }
+    val importSettingsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    SettingsFile.read(context.contentResolver.openInputStream(uri)
+                        ?: throw java.io.IOException("無法讀取檔案"))
+                }
+            }.onSuccess { settingsImport = it to false }
+                .onFailure { AppLog.w("Settings", "讀取設定檔失敗", it); tell("匯入失敗：${it.message}") }
+        }
+    }
+    fun pickSettingsFile() {
+        runCatching { importSettingsLauncher.launch(arrayOf("*/*")) }
+            .onFailure { tell("此裝置無法開啟檔案選擇畫面") }
+    }
+    fun exportSettings() {
+        if (!MediaOperations.hasAllFilesAccess()) {
+            // Without all-files access Android's own "save as" screen writes the file.
+            runCatching { exportSettingsLauncher.launch(SettingsFile.NAME) }
+                .onFailure { tell("此裝置無法開啟檔案儲存畫面") }
+            return
+        }
+        scope.launch {
+            val items = gallery
+            val keepOld = !prefs.getBoolean(SettingsFile.LINKED, false)
+            runCatching {
+                withContext(Dispatchers.IO) { SettingsFile.save(SettingsFile.collect(context, items), keepOld) }
+            }.onSuccess {
+                prefs.edit().putBoolean(SettingsFile.LINKED, true).apply()
+                tell("已匯出到 ${SettingsFile.PLACE}/${SettingsFile.NAME}，之後會自動更新")
+            }.onFailure { AppLog.w("Settings", "匯出設定失敗", it); tell("匯出設定失敗：${it.message}") }
+        }
+    }
+    fun importSettings() {
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                if (SettingsFile.exists()) runCatching { SettingsFile.read(SettingsFile.file.inputStream()) }
+                    .onFailure { AppLog.w("Settings", "讀取設定檔失敗", it) }.getOrNull() else null
+            }
+            if (saved != null) settingsImport = saved to true else pickSettingsFile()
+        }
+    }
+    fun applySettings(saved: SavedSettings) {
+        scope.launch {
+            // Favourites are matched against this phone's files, so those must be read first.
+            snapshotFlow { loading }.first { !it }
+            val items = gallery
+            val keys = withContext(Dispatchers.Default) {
+                saved.favoriteKeys(items.map { SavedSettings.LocalFile(
+                    it.key, FolderNavigation.normalize(it.relativePath), it.name, it.size) })
+            }
+            CloudDrive.setAccounts(context,
+                SavedSettings.mergeAccounts(saved.accounts, CloudDrive.accounts(context)))
+            cloudAccountCount = CloudDrive.accounts(context).size
+            accountsVersion++
+            persistFavorites(favorites + keys)
+            persistFavoriteFolders(favoriteFolders + saved.favoriteFolders)
+            progressSize = PlayerMath.progressScale(saved.progressSize)
+            progressOpacity = PlayerMath.progressOpacity(saved.progressOpacity)
+            progressBottomOffset = PlayerMath.progressBottomOffsetDp(saved.progressBottomOffset)
+            progressHideDelay = PlayerMath.progressHideDelaySeconds(saved.progressHideDelay)
+            showPlayButton = saved.playButton
+            sort = saved.sort
+            listMode = saved.listMode
+            prefs.edit().putFloat("progress_size", progressSize)
+                .putFloat("progress_opacity", progressOpacity)
+                .putInt("progress_hide_delay_seconds", progressHideDelay)
+                .putFloat("progress_bottom_offset", progressBottomOffset)
+                .putBoolean("progress_play_button", showPlayButton)
+                .putString("sort", sort).putBoolean("list", listMode).apply()
+            // The settings screen still shows the values from before.
+            showSettings = false
+            val missing = saved.favorites.size - keys.size
+            AppLog.i("Settings", "已匯入設定：${saved.accounts.size} 個帳號，收藏 ${keys.size} 個，找不到 $missing 個")
+            tell("已匯入設定：${saved.accounts.size} 個帳號" +
+                if (missing > 0) "，$missing 個收藏的檔案不在這支手機" else "")
+            // From here the file follows this phone; the imported one stays beside it.
+            if (MediaOperations.hasAllFilesAccess()) runCatching {
+                withContext(Dispatchers.IO) { SettingsFile.save(SettingsFile.collect(context, items), keepOld = true) }
+            }.onSuccess { prefs.edit().putBoolean(SettingsFile.LINKED, true).apply() }
+                .onFailure { AppLog.w("Settings", "設定檔更新失敗", it) }
+            if (browserMode == "雲端" && cloudAccountCount > 0) loadCloud()
         }
     }
     fun createCloudFolder(path: String) {
@@ -1567,6 +1709,17 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             onClearLog = { AppLog.clear(); notice = "已清除除錯紀錄" },
             // Opens above the settings, so closing it returns there with unsaved changes kept.
             onCloudAccounts = { showCloudAccounts = true; loadAccountQuotas() },
+            settingsFileStatus = remember(settingsFileVersion, resumed, notice) {
+                val linked = prefs.getBoolean(SettingsFile.LINKED, false)
+                when {
+                    linked && SettingsFile.exists() -> "自動更新中 · 上次更新 " + java.text.SimpleDateFormat(
+                        "M/d HH:mm", java.util.Locale.TAIWAN).format(java.util.Date(SettingsFile.file.lastModified()))
+                    linked -> "自動更新已暫停：缺少「所有檔案」權限或設定檔"
+                    else -> null
+                }
+            },
+            onExportSettings = { exportSettings() },
+            onImportSettings = { importSettings() },
             onDismiss = { showSettings = false },
             onSave = { size, opacity, delay, offset, playBtn ->
                 showPlayButton = playBtn
@@ -1586,6 +1739,35 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 if (Build.VERSION.SDK_INT >= 31) {
                     runCatching { context.startActivity(Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA)) }
                         .onFailure { notice = "此裝置無法開啟媒體管理設定" }
+                }
+            }
+        )
+    }
+
+    settingsImport?.let { (saved, usualPlace) ->
+        AlertDialog(
+            // Tapping beside it only postpones: 不要 has to be chosen.
+            onDismissRequest = { settingsImport = null },
+            title = { Text(if (usualPlace) "找到之前的設定，要還原嗎？" else "匯入這份設定？") },
+            text = {
+                Text("內含 ${saved.accounts.size} 個雲端帳號、${saved.favorites.size} 個收藏、" +
+                    "${saved.favoriteFolders.size} 個收藏資料夾，以及播放器設定。\n\n" +
+                    "帳號與收藏會加入現有的清單，播放器設定會被取代。" +
+                    "這些 Google 帳號需已登入這支手機；部分帳號可能要再按一次允許。")
+            },
+            confirmButton = {
+                TextButton(onClick = { settingsImport = null; applySettings(saved) }) { Text("還原") }
+            },
+            dismissButton = {
+                Row {
+                    if (usualPlace && showSettings) TextButton(onClick = {
+                        settingsImport = null
+                        pickSettingsFile()
+                    }) { Text("選其他檔案") }
+                    TextButton(onClick = {
+                        settingsImport = null
+                        if (!showSettings) prefs.edit().putBoolean(SettingsFile.DECLINED, true).apply()
+                    }) { Text(if (showSettings) "取消" else "不要") }
                 }
             }
         )
