@@ -32,9 +32,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
@@ -512,8 +515,11 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         else -> "自動儲存中 · 上次更新 " + java.text.SimpleDateFormat("M/d HH:mm", java.util.Locale.TAIWAN)
             .format(java.util.Date(mainSavedAt))
     }
-    /** Makes [email] the main account; settings already there are never replaced unasked. */
-    fun useMainAccount(email: String) {
+    /**
+     * Makes [email] the main account; settings already there are never replaced unasked.
+     * [import]: only to bring settings back, so an account without any is not taken.
+     */
+    fun useMainAccount(email: String, import: Boolean = false) {
         withCloud {
             val remote = withContext(Dispatchers.IO) { MainAccount.read(context, email) }
             val known = MainAccount.email(context) == email
@@ -521,14 +527,83 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 remote != null && !(known && remote.md5 == MainAccount.seen(context)) ->
                     settingsImport = SettingsOffer(remote.settings, cloud = email, md5 = remote.md5)
                 known -> resumed++ // saves again
+                import -> tell("這個帳號裡沒有 My Player 的設定，請確認是不是選到別的帳號")
                 else -> { MainAccount.set(context, email, null); tell("已設為主帳號，設定會自動存到它的雲端") }
             }
         }
     }
+    var importingMain by remember { mutableStateOf(false) }
     val chooseMainLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()) { result ->
         val name = result.data?.getStringExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME)
-        if (result.resultCode == Activity.RESULT_OK && !name.isNullOrBlank()) useMainAccount(name)
+        if (result.resultCode == Activity.RESULT_OK && !name.isNullOrBlank()) useMainAccount(name, importingMain)
+    }
+    fun chooseMain(import: Boolean) {
+        importingMain = import
+        runCatching {
+            chooseMainLauncher.launch(android.accounts.AccountManager.newChooseAccountIntent(
+                null, null, arrayOf("com.google"), null, null, null, null))
+        }.onFailure { tell("無法開啟帳號選擇畫面") }
+    }
+    // ---- After a restore: connect every backup account, one consent sheet after another. ----
+    var connecting by remember { mutableStateOf<String?>(null) }
+    // Accounts that could not be connected, with the reason.
+    var notConnected by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var consent by remember { mutableStateOf<kotlinx.coroutines.CompletableDeferred<androidx.activity.result.ActivityResult>?>(null) }
+    val consentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()) { consent?.complete(it) }
+    fun connectAccounts() {
+        if (connecting != null) return
+        notConnected = emptyList()
+        connecting = "正在連結備份帳號…"
+        scope.launch {
+            snapshotFlow { cloudAuthOpen }.first { !it }
+            cloudAuthOpen = true // other actions wait instead of opening a second sheet
+            val accounts = CloudDrive.accounts(context)
+            val failed = mutableListOf<Pair<String, String>>()
+            try {
+                // Most accounts still know this app and need no tap: those go first, together.
+                val turns = kotlinx.coroutines.sync.Semaphore(5)
+                val open = accounts.map { email -> async(Dispatchers.IO) {
+                    turns.acquire()
+                    try { runCatching { CloudDrive.tokenBlocking(context, email) }.isFailure }
+                    finally { turns.release() }
+                } }.awaitAll().let { failures -> accounts.filterIndexed { i, _ -> failures[i] } }
+                for ((index, email) in open.withIndex()) {
+                    connecting = "正在連結備份帳號（${accounts.size - open.size + index + 1}/${accounts.size}）…"
+                    try {
+                        withContext(Dispatchers.IO) { CloudDrive.tokenBlocking(context, email) }
+                    } catch (e: CloudAuthRequired) {
+                        val sheet = e.result.pendingIntent
+                        if (sheet == null) { failed += email to "無法開啟 Google 畫面"; continue }
+                        val answer = kotlinx.coroutines.CompletableDeferred<androidx.activity.result.ActivityResult>()
+                        consent = answer
+                        consentLauncher.launch(IntentSenderRequest.Builder(sheet.intentSender).build())
+                        val result = answer.await()
+                        if (result.resultCode != Activity.RESULT_OK) failed += email to "尚未允許"
+                        else runCatching { CloudDrive.completeAuthorization(activity, result.data, email) }
+                            .onFailure { failed += email to (it.message ?: "連結失敗") }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        AppLog.w("Cloud", "帳號 $email 無法連結", e)
+                        failed += email to "連結失敗，可能還沒登入這支手機"
+                    }
+                }
+            } finally {
+                connecting = null
+                consent = null
+                cloudAuthOpen = false
+            }
+            AppLog.i("Cloud", "連結備份帳號：成功 ${accounts.size - failed.size} / ${accounts.size}")
+            notConnected = failed
+            if (failed.isEmpty()) tell("${accounts.size} 個備份帳號都已連結")
+            val waiting = pendingCloudActions.toList()
+            pendingCloudActions.clear()
+            waiting.forEach { withCloud(it) }
+            // With accounts missing, the list is read after the user has dealt with them.
+            if (failed.isEmpty()) { if (browserMode == "雲端") loadCloud() else browserMode = "雲端" }
+        }
     }
     // A fresh install that can see an earlier settings file offers to restore it.
     LaunchedEffect(loading, resumed) {
@@ -650,7 +725,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 withContext(Dispatchers.IO) { SettingsFile.save(SettingsFile.collect(context, items), keepOld = true) }
             }.onSuccess { prefs.edit().putBoolean(SettingsFile.LINKED, true).apply() }
                 .onFailure { AppLog.w("Settings", "設定檔更新失敗", it) }
-            if (browserMode == "雲端" && cloudAccountCount > 0) loadCloud()
+            if (cloudAccountCount > 0) connectAccounts()
         }
     }
     fun createCloudFolder(path: String) {
@@ -747,7 +822,9 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         if (browserMode == "雲端" && viewerItems == null) CloudDrive.warmUp(context)
     }
     LaunchedEffect(browserMode) {
-        if (browserMode == "雲端" && !cloudFresh && !cloudLoading) {
+        // Without accounts the tab offers its two ways to start instead.
+        if (browserMode == "雲端" && !cloudFresh && !cloudLoading && connecting == null &&
+            CloudDrive.accounts(context).isNotEmpty()) {
             if (cloudMedia.isEmpty()) withContext(Dispatchers.IO) { CloudListCache.load(context) }
                 ?.let { (items, folders) -> cloudMedia = items; cloudFolders = folders }
             loadCloud()
@@ -1374,6 +1451,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             unfinishedBackups = if (backupInfo?.state == WorkInfo.State.RUNNING) 0 else
                 remember(backupInfo?.id, backupInfo?.state) { CloudBackupWorker.pending(context) },
             cloudAccountCount = cloudAccountCount,
+            onImportMain = { chooseMain(import = true) },
             onCloudAccounts = { showCloudAccounts = true; loadAccountQuotas() },
             cloudAll = cloudMedia,
             cloudFolders = cloudFolders,
@@ -1633,12 +1711,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             mainAccount = mainAccount,
             mainStatus = mainStatus,
             mainProblem = mainProblem != null,
-            onChooseMain = {
-                runCatching {
-                    chooseMainLauncher.launch(android.accounts.AccountManager.newChooseAccountIntent(
-                        null, null, arrayOf("com.google"), null, null, null, null))
-                }.onFailure { tell("無法開啟帳號選擇畫面") }
-            },
+            onChooseMain = { chooseMain(import = false) },
             onFixMain = { mainAccount?.let { useMainAccount(it) } },
             onClearMain = {
                 MainAccount.clear(context)
@@ -1861,6 +1934,50 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 if (Build.VERSION.SDK_INT >= 31) {
                     runCatching { context.startActivity(Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA)) }
                         .onFailure { notice = "此裝置無法開啟媒體管理設定" }
+                }
+            }
+        )
+    }
+
+    connecting?.let { text ->
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("還原備份帳號") },
+            text = {
+                Column {
+                    Text("$text\n出現 Google 畫面時請按「允許」。")
+                    androidx.compose.material3.LinearProgressIndicator(
+                        Modifier.fillMaxWidth().padding(top = 16.dp))
+                }
+            },
+            confirmButton = { }
+        )
+    }
+
+    if (notConnected.isNotEmpty()) {
+        fun leave() {
+            notConnected = emptyList()
+            if (browserMode == "雲端") loadCloud() else browserMode = "雲端"
+        }
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("${notConnected.size} 個帳號還沒連結") },
+            text = {
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                    Text("帳號已經在清單裡。還沒登入這支手機的，請先登入 Google 帳號，再按「再試一次」。\n")
+                    notConnected.forEach { (email, reason) -> Text("$email\n$reason\n", fontSize = 13.sp) }
+                }
+            },
+            confirmButton = { TextButton(onClick = { connectAccounts() }) { Text("再試一次") } },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { leave() }) { Text("稍後") }
+                    TextButton(onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_ADD_ACCOUNT)
+                                .putExtra(Settings.EXTRA_ACCOUNT_TYPES, arrayOf("com.google")))
+                        }.onFailure { tell("無法開啟登入畫面，請到手機的「設定 → 帳號」新增") }
+                    }) { Text("登入帳號") }
                 }
             }
         )

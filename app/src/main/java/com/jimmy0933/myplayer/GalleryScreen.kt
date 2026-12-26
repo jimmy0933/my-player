@@ -97,6 +97,8 @@ fun GalleryScreen(
     /** Number of Google accounts in the app's cloud pool. */
     cloudAccountCount: Int = 0,
     onCloudAccounts: () -> Unit = {},
+    /** Brings back the backup accounts and settings kept in the main account. */
+    onImportMain: () -> Unit = {},
     /** Running background transfers: kind ("上傳"/"下載"), text, fraction (-1 unknown). */
     transferLines: List<Triple<String, String, Float>> = emptyList(),
     onCancelTransfer: (String) -> Unit = {},
@@ -606,11 +608,28 @@ fun GalleryScreen(
         ) {
             Box(Modifier.fillMaxSize()) {
             when {
+                cloudMode && cloudAccountCount == 0 && !cloudLoading ->
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        Spacer(Modifier.height(48.dp))
+                        Icon(Icons.Default.Cloud, null, tint = UiColors.Mint, modifier = Modifier.size(56.dp))
+                        Spacer(Modifier.height(16.dp))
+                        Text("以前用過 My Player？", color = Color.White, fontSize = 18.sp)
+                        Text("選擇主帳號，備份帳號、收藏和設定會一起帶回來。",
+                            color = UiColors.Subtle, fontSize = 14.sp,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        Spacer(Modifier.height(12.dp))
+                        Button(onClick = onImportMain, modifier = Modifier.fillMaxWidth()) { Text("匯入主帳號") }
+                        Spacer(Modifier.height(28.dp))
+                        Text("第一次使用", color = UiColors.Subtle, fontSize = 14.sp)
+                        OutlinedButton(onClick = onCloudConnect, modifier = Modifier.fillMaxWidth()) {
+                            Text("新增備份帳號")
+                        }
+                    }
                 cloudMode && cloudAll.isEmpty() && cloudFolders.isEmpty() -> EmptyGallery(
                     Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                     when {
                         cloudLoading -> "正在讀取 Google 雲端…"
-                        cloudAccountCount == 0 -> "按上方「連結 Google」選擇帳號並允許存取，\n就能備份與播放雲端上的影片和照片。"
                         else -> "雲端還沒有備份。長按選取本機影片或照片，\n從右上選單選「備份到 Google 雲端」。"
                     }
                 )

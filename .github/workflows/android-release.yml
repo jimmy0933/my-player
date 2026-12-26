@@ -225,7 +225,14 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · main cloud account
+          # My Player v$VERSION · bring back all accounts from the main account
+
+          - On a new install the cloud tab offers 匯入主帳號: choose the main account and the list
+            of backup accounts, favourites and settings comes back.
+          - All backup accounts are then connected one after another. Accounts not signed in on
+            the phone are listed, with a button to sign in and one to try again.
+
+          ## v1.1.75 · main cloud account
 
           - 設定 → 雲端帳號管理 → 主帳號: one Google account that holds only the app's settings
             (list of backup accounts, favourites, player settings). New backups do not go there.
