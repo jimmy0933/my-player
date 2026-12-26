@@ -64,10 +64,11 @@ def picture():
 
 def plays():
     time.sleep(3)
+    # A busy emulator may need longer for the first frame.
+    wait("a picture", lambda: len(set(picture())) > 20, 20)
     one = picture()
     time.sleep(1.5)
     two = picture()
-    assert len(set(one)) > 20, "nothing but black"
     assert sum(a != b for a, b in zip(one, two)) > len(one) // 200, "the picture stands still"
 
 
@@ -194,7 +195,12 @@ def main():
             failed = 1
             print("FAILED", name, type(e).__name__, e)
             with open(OUT + "/" + name + ".xml", "w") as f: f.write(adb("exec-out", "uiautomator", "dump", "/dev/tty"))
+            broken = True
+        else: broken = False
         with open(OUT + "/" + name + ".png", "wb") as f: f.write(adb("exec-out", "screencap", "-p", raw=True))
+        if broken:  # the next step starts in the gallery all the same
+            adb("shell", "am", "force-stop", APP)
+            start()
     full = adb("logcat", "-d")
     with open(OUT + "/logcat.txt", "w") as f: f.write(full)
     crash = re.search(r"FATAL EXCEPTION.*\n.*Process: " + re.escape(APP) + r"(.*\n){12}", full)

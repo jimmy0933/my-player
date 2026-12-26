@@ -97,6 +97,16 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** Settings found and shown to the user before anything is applied. */
+private data class SettingsOffer(
+    val settings: SavedSettings,
+    /** From Documents/MyPlayer, not picked by hand. */
+    val usualPlace: Boolean = false,
+    /** Google account they were read from, with the file's checksum. */
+    val cloud: String? = null, val md5: String? = null,
+    val justAdded: Boolean = false
+)
+
 private fun requiredPermissions(): Array<String> = when {
     Build.VERSION.SDK_INT >= 34 -> arrayOf(
         Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO,
@@ -378,6 +388,17 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             }
         }
     }
+    // Read settings waiting for the user's yes.
+    var settingsImport by remember { mutableStateOf<SettingsOffer?>(null) }
+    /** After a reinstall the main account may be added as a normal one: offer what it holds. */
+    fun offerSettingsOf(email: String) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { MainAccount.read(context, email) }
+                    .onFailure { AppLog.w("Settings", "讀取雲端設定失敗", it) }.getOrNull()
+            }?.let { settingsImport = SettingsOffer(it.settings, cloud = email, md5 = it.md5, justAdded = true) }
+        }
+    }
     // Adding an account: Android's account picker, then Drive consent for it.
     val chooseAccountLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -394,6 +415,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 val isNew = name !in CloudDrive.accounts(context)
                 CloudDrive.addAccount(context, name)
                 cloudAccountCount = CloudDrive.accounts(context).size
+                if (isNew && MainAccount.email(context) == null) offerSettingsOf(name)
                 notice = if (isNew) "已新增雲端帳號（共 $cloudAccountCount 個）" else "此帳號已在清單中"
                 then?.invoke()
             }
@@ -436,8 +458,6 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     }
     // ---- Settings file: survives removing the app, see SettingsFile. ----
     var settingsFileVersion by remember { mutableIntStateOf(0) }
-    // Read settings waiting for the user's yes, and whether they came from the usual place.
-    var settingsImport by remember { mutableStateOf<Pair<SavedSettings, Boolean>?>(null) }
     var resumed by remember { mutableIntStateOf(0) }
     androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
         resumed++
@@ -465,6 +485,51 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             }.onFailure { AppLog.w("Settings", "設定檔更新失敗", it) }
         }
     }
+    // ---- Main account: the same settings in Google Drive, see MainAccount. ----
+    var mainProblem by remember { mutableStateOf<String?>(null) }
+    val mainAccount = remember(settingsFileVersion) { MainAccount.email(context) }
+    var mainSavedAt by remember { mutableLongStateOf(MainAccount.savedAt(context)) }
+    LaunchedEffect(settingsFileVersion, loading, resumed) {
+        if (loading || openedExternally || MainAccount.email(context) == null) return@LaunchedEffect
+        delay(3000)
+        val items = gallery
+        val error = withContext(Dispatchers.IO) {
+            runCatching { MainAccount.save(context, SettingsFile.collect(context, items)) }.exceptionOrNull()
+        }
+        if (error != null) AppLog.w("Settings", "設定未能存到主帳號", error)
+        mainSavedAt = MainAccount.savedAt(context)
+        mainProblem = when (error) {
+            null -> null
+            is MainAccount.Changed -> "${error.message}，點這裡選擇要用哪一份"
+            is CloudAuthRequired -> "需要重新連結，點這裡處理"
+            else -> "尚未存到雲端，會自動再試；點這裡立即重試"
+        }
+    }
+    val mainStatus = when {
+        mainAccount == null -> "備份帳號清單、收藏與設定存到它的雲端，重裝後可還原"
+        mainProblem != null -> mainProblem!!
+        mainSavedAt == 0L -> "正在存到雲端…"
+        else -> "自動儲存中 · 上次更新 " + java.text.SimpleDateFormat("M/d HH:mm", java.util.Locale.TAIWAN)
+            .format(java.util.Date(mainSavedAt))
+    }
+    /** Makes [email] the main account; settings already there are never replaced unasked. */
+    fun useMainAccount(email: String) {
+        withCloud {
+            val remote = withContext(Dispatchers.IO) { MainAccount.read(context, email) }
+            val known = MainAccount.email(context) == email
+            when {
+                remote != null && !(known && remote.md5 == MainAccount.seen(context)) ->
+                    settingsImport = SettingsOffer(remote.settings, cloud = email, md5 = remote.md5)
+                known -> resumed++ // saves again
+                else -> { MainAccount.set(context, email, null); tell("已設為主帳號，設定會自動存到它的雲端") }
+            }
+        }
+    }
+    val chooseMainLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()) { result ->
+        val name = result.data?.getStringExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME)
+        if (result.resultCode == Activity.RESULT_OK && !name.isNullOrBlank()) useMainAccount(name)
+    }
     // A fresh install that can see an earlier settings file offers to restore it.
     LaunchedEffect(loading, resumed) {
         if (loading || openedExternally || settingsImport != null ||
@@ -474,7 +539,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             if (!SettingsFile.exists()) null
             else runCatching { SettingsFile.read(SettingsFile.file.inputStream()) }
                 .onFailure { AppLog.w("Settings", "讀取設定檔失敗", it) }.getOrNull()
-        }?.let { settingsImport = it to true }
+        }?.let { settingsImport = SettingsOffer(it, usualPlace = true) }
     }
     val exportSettingsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -498,7 +563,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                     SettingsFile.read(context.contentResolver.openInputStream(uri)
                         ?: throw java.io.IOException("無法讀取檔案"))
                 }
-            }.onSuccess { settingsImport = it to false }
+            }.onSuccess { settingsImport = SettingsOffer(it) }
                 .onFailure { AppLog.w("Settings", "讀取設定檔失敗", it); tell("匯入失敗：${it.message}") }
         }
     }
@@ -534,10 +599,11 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 if (SettingsFile.exists()) runCatching { SettingsFile.read(SettingsFile.file.inputStream()) }
                     .onFailure { AppLog.w("Settings", "讀取設定檔失敗", it) }.getOrNull() else null
             }
-            if (saved != null) settingsImport = saved to true else pickSettingsFile()
+            if (saved != null) settingsImport = SettingsOffer(saved, usualPlace = true) else pickSettingsFile()
         }
     }
-    fun applySettings(saved: SavedSettings) {
+    fun applySettings(offer: SettingsOffer) {
+        val saved = offer.settings
         scope.launch {
             // Favourites are matched against this phone's files, so those must be read first.
             snapshotFlow { loading }.first { !it }
@@ -547,7 +613,13 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                     it.key, FolderNavigation.normalize(it.relativePath), it.name, it.size) })
             }
             CloudDrive.setAccounts(context,
-                SavedSettings.mergeAccounts(saved.accounts, CloudDrive.accounts(context)))
+                SavedSettings.mergeAccounts(saved.accounts, CloudDrive.accounts(context)).filter {
+                    // Added only to get at the settings: not a backup account by itself.
+                    !(offer.justAdded && it == offer.cloud && it !in saved.accounts)
+                })
+            if (offer.cloud != null) MainAccount.set(context, offer.cloud, offer.md5)
+            else if (saved.mainAccount.isNotBlank() && MainAccount.email(context) == null)
+                MainAccount.set(context, saved.mainAccount, null)
             cloudAccountCount = CloudDrive.accounts(context).size
             accountsVersion++
             persistFavorites(favorites + keys)
@@ -568,12 +640,13 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 .putString("sort", sort).putBoolean("list", listMode).apply()
             // The settings screen still shows the values from before.
             showSettings = false
+            showCloudAccounts = false
             val missing = saved.favorites.size - keys.size
             AppLog.i("Settings", "已匯入設定：${saved.accounts.size} 個帳號，收藏 ${keys.size} 個，找不到 $missing 個")
             tell("已匯入設定：${saved.accounts.size} 個帳號" +
                 if (missing > 0) "，$missing 個收藏的檔案不在這支手機" else "")
             // From here the file follows this phone; the imported one stays beside it.
-            if (MediaOperations.hasAllFilesAccess()) runCatching {
+            if (offer.cloud == null && MediaOperations.hasAllFilesAccess()) runCatching {
                 withContext(Dispatchers.IO) { SettingsFile.save(SettingsFile.collect(context, items), keepOld = true) }
             }.onSuccess { prefs.edit().putBoolean(SettingsFile.LINKED, true).apply() }
                 .onFailure { AppLog.w("Settings", "設定檔更新失敗", it) }
@@ -584,7 +657,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         withAccounts {
             withContext(Dispatchers.IO) {
                 // One account is enough: the others get the folder when a file goes there.
-                CloudDrive.authed(context, CloudDrive.accounts(context).first()) { token ->
+                CloudDrive.authed(context, (MainAccount.backupAccounts(context) + CloudDrive.accounts(context)).first()) { token ->
                     CloudDrive.ensurePath(token, CloudDrive.folderId(token), path, mutableMapOf())
                 }
             }
@@ -686,6 +759,10 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         val local = items.filter { !CloudDrive.isCloud(it) }.distinctBy { it.key }
         if (local.isEmpty()) { notice = "沒有可備份的本機檔案"; return }
         withAccounts {
+            if (MainAccount.backupAccounts(context).isEmpty()) {
+                notice = CloudBackupWorker.ONLY_MAIN
+                return@withAccounts
+            }
             // Make sure every account in the pool is connected before uploading.
             withContext(Dispatchers.IO) {
                 CloudDrive.accounts(context).forEach { CloudDrive.tokenBlocking(context, it) }
@@ -1553,6 +1630,22 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     if (showCloudAccounts) {
         CloudAccountsDialog(
             accounts = remember(accountsVersion, cloudAccountCount) { CloudDrive.accounts(context) },
+            mainAccount = mainAccount,
+            mainStatus = mainStatus,
+            mainProblem = mainProblem != null,
+            onChooseMain = {
+                runCatching {
+                    chooseMainLauncher.launch(android.accounts.AccountManager.newChooseAccountIntent(
+                        null, null, arrayOf("com.google"), null, null, null, null))
+                }.onFailure { tell("無法開啟帳號選擇畫面") }
+            },
+            onFixMain = { mainAccount?.let { useMainAccount(it) } },
+            onClearMain = {
+                MainAccount.clear(context)
+                mainProblem = null
+                mainSavedAt = 0L
+                tell("已取消主帳號，之前存到雲端的設定會保留")
+            },
             statuses = accountQuotas,
             onAdd = { addCloudAccount { loadAccountQuotas(); loadCloud() } },
             onMove = { email, step ->
@@ -1734,6 +1827,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             onClearLog = { AppLog.clear(); notice = "已清除除錯紀錄" },
             // Opens above the settings, so closing it returns there with unsaved changes kept.
             onCloudAccounts = { showCloudAccounts = true; loadAccountQuotas() },
+            mainAccount = mainAccount,
+            mainStatus = mainStatus,
             settingsFileStatus = remember(settingsFileVersion, resumed, notice) {
                 val linked = prefs.getBoolean(SettingsFile.LINKED, false)
                 when {
@@ -1771,19 +1866,21 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         )
     }
 
-    settingsImport?.let { (saved, usualPlace) ->
+    settingsImport?.let { offer ->
+        val saved = offer.settings
+        val usualPlace = offer.usualPlace
         AlertDialog(
             // Tapping beside it only postpones: 不要 has to be chosen.
             onDismissRequest = { settingsImport = null },
-            title = { Text(if (usualPlace) "找到之前的設定，要還原嗎？" else "匯入這份設定？") },
+            title = { Text(if (offer.cloud != null) "主帳號裡有之前的設定，要還原嗎？" else if (usualPlace) "找到之前的設定，要還原嗎？" else "匯入這份設定？") },
             text = {
-                Text("內含 ${saved.accounts.size} 個雲端帳號、${saved.favorites.size} 個收藏、" +
+                Text((offer.cloud?.let { "$it\n\n" } ?: "") + "內含 ${saved.accounts.size} 個雲端帳號、${saved.favorites.size} 個收藏、" +
                     "${saved.favoriteFolders.size} 個收藏資料夾，以及播放器設定。\n\n" +
                     "帳號與收藏會加入現有的清單，播放器設定會被取代。" +
                     "這些 Google 帳號需已登入這支手機；部分帳號可能要再按一次允許。")
             },
             confirmButton = {
-                TextButton(onClick = { settingsImport = null; applySettings(saved) }) { Text("還原") }
+                TextButton(onClick = { settingsImport = null; applySettings(offer) }) { Text("還原") }
             },
             dismissButton = {
                 Row {
@@ -1791,10 +1888,18 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                         settingsImport = null
                         pickSettingsFile()
                     }) { Text("選其他檔案") }
+                    // Not offered on an empty phone, where it would only wipe the saved list.
+                    if (offer.cloud != null && !offer.justAdded &&
+                        (cloudAccountCount > 0 || favorites.isNotEmpty())) TextButton(onClick = {
+                        settingsImport = null
+                        MainAccount.set(context, offer.cloud, offer.md5)
+                        resumed++
+                        tell("已設為主帳號，雲端上的設定會換成這支手機的")
+                    }) { Text("改存這支手機的") }
                     TextButton(onClick = {
                         settingsImport = null
-                        if (!showSettings) prefs.edit().putBoolean(SettingsFile.DECLINED, true).apply()
-                    }) { Text(if (showSettings) "取消" else "不要") }
+                        if (!showSettings && offer.cloud == null) prefs.edit().putBoolean(SettingsFile.DECLINED, true).apply()
+                    }) { Text(if (showSettings || offer.cloud != null) "取消" else "不要") }
                 }
             }
         )

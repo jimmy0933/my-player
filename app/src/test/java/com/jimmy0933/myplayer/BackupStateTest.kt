@@ -148,7 +148,8 @@ class BackupStateTest {
             SavedFavorite("content://media/1", "Movies", "a.mp4", 10),
             SavedFavorite("https://www.googleapis.com/drive/v3/files/x?alt=media")),
         favoriteFolders = setOf("DCIM/旅行"), progressSize = 1.5f, progressOpacity = .5f,
-        progressBottomOffset = 12f, progressHideDelay = 3, playButton = true, sort = "名稱", listMode = true, wifiOnly = true)
+        progressBottomOffset = 12f, progressHideDelay = 3, playButton = true, sort = "名稱", listMode = true, wifiOnly = true,
+        mainAccount = "main@example.com")
 
     @Test
     fun settingsFileKeepsEverythingAndRejectsOtherFiles() {
@@ -158,6 +159,19 @@ class BackupStateTest {
         }
         org.junit.Assert.assertEquals(listOf("b", "a", "c"),
             SavedSettings.mergeAccounts(listOf("b", "a"), listOf("a", "c")))
+    }
+
+    @Test
+    fun mainAccountNeverReplacesAnotherPhonesSettings() {
+        assertTrue(MainAccount.mayReplace(null, null, "mine"))
+        assertTrue(MainAccount.mayReplace("old", "old", "mine"))
+        assertTrue(MainAccount.mayReplace("mine", "old", "mine"))
+        assertTrue(!MainAccount.mayReplace("other", "old", "mine"))
+        assertTrue(!MainAccount.mayReplace("other", null, "mine"))
+        org.junit.Assert.assertEquals("900150983cd24fb0d6963f7d28e17f72", MainAccount.md5("abc"))
+        val part = "Content-Type: application/json; charset=UTF-8\r\n\r\n"
+        org.junit.Assert.assertEquals("--b\r\n${part}{m}\r\n--b\r\n${part}{t}\r\n--b--\r\n",
+            CloudDrive.settingsBody("b", "{m}", "{t}"))
     }
 
     @Test
