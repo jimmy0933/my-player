@@ -115,7 +115,13 @@ def select():
 def settings():
     press("^更多功能$")
     press("^設定$")
-    seen("^進度條自動隱藏$")
+    size = [int(n) for n in re.findall(r"\d+", adb("shell", "wm", "size"))]
+    # The page is longer than the screen. Dragged at the very edge, where no slider is.
+    for text in "^進度條自動隱藏$", "^媒體管理權限$", "^版本 ":
+        for _ in range(8):
+            if any(re.search(text, label(n)) for n in nodes()): break
+            adb("shell", "input", "swipe", "12", str(size[1] * 7 // 10), "12", str(size[1] * 4 // 10), "500")
+        else: seen(text, 1)
     back()
     seen("^更多功能$")
 
