@@ -11,7 +11,15 @@ package com.jimmy0933.myplayer
 object FolderNavigation {
     data class Child(val path: String, val name: String, val mediaCount: Int)
 
-    fun normalize(raw: String): String = raw.replace('\\', '/').split('/')
+    fun normalize(raw: String): String {
+        // Nearly every path is clean already; lists of thousands are normalized at once.
+        val plain = raw.trim('/')
+        if ('\\' !in plain && "//" !in plain && "/." !in plain && !plain.startsWith(".") &&
+            plain.none { it.isWhitespace() }) return plain
+        return clean(raw)
+    }
+
+    private fun clean(raw: String): String = raw.replace('\\', '/').split('/')
         .filter { it.isNotBlank() && it != "." && it != ".." }
         .joinToString("/")
 

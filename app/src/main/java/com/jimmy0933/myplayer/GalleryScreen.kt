@@ -131,13 +131,13 @@ fun GalleryScreen(
     val allFavorited = selectionMode && selected.all { it in favorites }
     // MediaStore directories only: root -> immediate child -> next level.
     var newCloudFolderOpen by remember { mutableStateOf(false) }
-    val childFolders = remember(allMedia, folder, cloudAll, cloudFolders, cloudFolder, cloudMode) {
-        if (cloudMode) FolderNavigation.children(cloudAll.map { it.relativePath }, cloudFolder, cloudFolders)
-        else FolderNavigation.children(allMedia.map { it.relativePath }, folder)
-    }.sortedWith(
-        compareByDescending<FolderNavigation.Child> { it.path in favoriteFolders }
-            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
-    )
+    val childFolders = remember(allMedia, folder, cloudAll, cloudFolders, cloudFolder, cloudMode, favoriteFolders) {
+        (if (cloudMode) FolderNavigation.children(cloudAll.map { it.relativePath }, cloudFolder, cloudFolders)
+        else FolderNavigation.children(allMedia.map { it.relativePath }, folder)).sortedWith(
+            compareByDescending<FolderNavigation.Child> { it.path in favoriteFolders }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+        )
+    }
     val folderSizes = remember(allMedia, cloudAll, cloudMode) {
         FolderNavigation.sizes((if (cloudMode) cloudAll else allMedia).map { it.relativePath to it.size })
     }
@@ -964,6 +964,11 @@ private fun MediaTile(
             val cloudThumb = if (CloudDrive.isCloud(entry)) {
                 produceState(CloudThumbs.cached(context, entry), entry.key) {
                     if (value == null) value = CloudThumbs.load(context, entry)
+                    if (value == null && !isOnline(context)) {
+                        // Offline: filled in by itself once there is a network again.
+                        while (!isOnline(context)) delay(3_000)
+                        value = CloudThumbs.load(context, entry)
+                    }
                 }.value
             } else null
             // Videos on the phone: a saved frame that is not black. The video itself is

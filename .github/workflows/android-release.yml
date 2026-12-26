@@ -225,7 +225,18 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · the playing cloud video is stored while you watch
+          # My Player v$VERSION · review: quicker first video, backup start and lists
+
+          - The connection to Google and the video cache are opened when the cloud
+            tab is shown, so the first video starts sooner.
+          - Backup and account management read several accounts at the same time;
+            one short network hiccup no longer postpones the whole backup.
+          - A failed copy or move no longer leaves a half-written file behind, and
+            copies keep the file's date.
+          - Split screen, dark mode switching or a keyboard no longer close the player.
+          - Cloud thumbnails fill in by themselves after the network returns.
+
+          ## v1.1.69 · the playing cloud video is stored while you watch
 
           - After about 5 s of watching, the rest of a cloud video (up to 300 MB)
             is stored in the 1 GB cache, on Wi-Fi and mobile data, so seeking no

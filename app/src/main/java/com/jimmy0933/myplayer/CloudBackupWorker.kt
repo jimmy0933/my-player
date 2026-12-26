@@ -17,8 +17,15 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.TimeUnit
 
 /**
@@ -132,12 +139,33 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
         val slots = mutableListOf<Slot>()
         val cloud = mutableListOf<LocalMedia>()
         var networkTrouble = false
-        for (account in accounts) {
-            try {
-                val (quota, root, listed) = CloudDrive.authed(context, account) { token ->
-                    Triple(CloudDrive.quota(token, account), CloudDrive.folderId(token),
-                        CloudDrive.list(token, account))
+        // Read several accounts at a time; the results are used in the user's order.
+        val turns = Semaphore(5)
+        val states = coroutineScope {
+            accounts.map { account ->
+                async(Dispatchers.IO) {
+                    turns.withPermit {
+                        fun read() = CloudDrive.authed(context, account) { token ->
+                            Triple(CloudDrive.quota(token, account), CloudDrive.folderId(token),
+                                CloudDrive.list(token, account))
+                        }
+                        runCatching {
+                            try {
+                                read()
+                            } catch (e: java.io.IOException) {
+                                // One hiccup among many accounts must not delay the whole backup.
+                                if (e is DriveHttpException && !e.temporary) throw e
+                                delay(3_000)
+                                read()
+                            }
+                        }
+                    }
                 }
+            }.awaitAll()
+        }
+        for ((account, state) in accounts.zip(states)) {
+            try {
+                val (quota, root, listed) = state.getOrThrow()
                 slots += Slot(account, root, quota.usable)
                 cloud += listed
                 AppLog.i(javaClass.simpleName, "帳號 #${accounts.indexOf(account) + 1} 可用 " +

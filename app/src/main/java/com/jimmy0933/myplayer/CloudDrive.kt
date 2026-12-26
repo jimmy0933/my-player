@@ -1108,6 +1108,26 @@ object CloudDrive {
         }
     }
 
+    private const val WARM_UP_PATH = "/generate_204"
+
+    /**
+     * Opens the video cache and both player connections before the first video is
+     * chosen, so that one does not have to wait for them.
+     */
+    fun warmUp(context: Context) {
+        if (accounts(context).isEmpty()) return
+        val app = context.applicationContext
+        kotlin.concurrent.thread {
+            runCatching { videoCache(app).cacheSpace }
+            playerClients.forEach { client ->
+                runCatching {
+                    client.newCall(okhttp3.Request.Builder()
+                        .url("https://www.googleapis.com$WARM_UP_PATH").build()).execute().close()
+                }
+            }
+        }
+    }
+
     private const val SLOW_MS = 1_500L
 
     /** Writes to the debug log which step made a video request slow. */
@@ -1129,6 +1149,7 @@ object CloudDrive {
             proxy: java.net.Proxy, protocol: okhttp3.Protocol?) { connectMs = now() - connectAt }
         override fun requestHeadersStart(call: okhttp3.Call) { sentAt = now() }
         override fun responseHeadersStart(call: okhttp3.Call) {
+            if (call.request().url.encodedPath == WARM_UP_PATH) return
             val total = now() - started
             if (total > SLOW_MS) AppLog.i("Player", "開播慢：連線共 $total ms（查網址 $dnsMs，" +
                 (if (connectMs >= 0) "新連線 $connectMs" else "沿用連線") +

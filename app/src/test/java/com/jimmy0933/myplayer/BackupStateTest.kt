@@ -132,4 +132,13 @@ class BackupStateTest {
         org.junit.Assert.assertEquals(2 * part, PartedSource.endOfPart(part, 3 * part))
         org.junit.Assert.assertEquals(part + 5, PartedSource.endOfPart(part, part + 5))
     }
+
+    @org.junit.Test
+    fun cleanAndUncleanPathsAreEqual() {
+        for (raw in listOf("DCIM/Camera", "DCIM/Camera/", "/DCIM//Camera", "DCIM/ /Camera", "./DCIM/Camera", "DCIM\\Camera"))
+            org.junit.Assert.assertEquals("DCIM/Camera", FolderNavigation.normalize(raw))
+        org.junit.Assert.assertEquals("我的 影片/a.b", FolderNavigation.normalize("我的 影片/a.b/"))
+        org.junit.Assert.assertEquals("a/.hidden", FolderNavigation.normalize("a/.hidden"))
+        org.junit.Assert.assertEquals("", FolderNavigation.normalize("/"))
+    }
 }

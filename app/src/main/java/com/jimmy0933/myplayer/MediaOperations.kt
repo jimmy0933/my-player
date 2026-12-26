@@ -187,6 +187,8 @@ object MediaOperations {
             return@withContext 0 to listOf("無法建立資料夾：${target.path}")
         }
         for (item in entries) {
+            // Copy that is not finished yet; a half-written file must not stay behind.
+            var unfinished: java.io.File? = null
             try {
                 val source = absolutePath(context, item)
                 require(source.isFile) { "找不到原始檔" }
@@ -195,13 +197,13 @@ object MediaOperations {
                 if (move && source.renameTo(destination)) {
                     changed += source.path
                 } else {
+                    unfinished = destination
                     source.inputStream().use { input ->
                         destination.outputStream().use { input.copyTo(it, 256 * 1024) }
                     }
-                    if (destination.length() != source.length()) {
-                        destination.delete()
-                        error("複製後大小不符")
-                    }
+                    if (destination.length() != source.length()) error("複製後大小不符")
+                    destination.setLastModified(source.lastModified())
+                    unfinished = null
                     if (move) {
                         // Remove the old MediaStore row and file together.
                         runCatching { context.contentResolver.delete(item.uri, null, null) }
@@ -212,6 +214,7 @@ object MediaOperations {
                 changed += destination.path
                 ok++
             } catch (e: Exception) {
+                unfinished?.let { runCatching { it.delete() } }
                 AppLog.e("Files", "${if (move) "移動" else "複製"}失敗：${AppLog.file(item.name)} → ${AppLog.folder(folder)}", e)
                 failures += "${item.name}：${e.message ?: e.javaClass.simpleName}"
             }

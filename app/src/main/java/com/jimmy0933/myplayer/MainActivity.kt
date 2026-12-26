@@ -501,7 +501,10 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         scope.launch {
             val accounts = CloudDrive.accounts(context)
             accountQuotas = accounts.associateWith { AccountStatus() }
-            accounts.forEach { email ->
+            // Several at a time: with many accounts one after another takes long.
+            val turns = kotlinx.coroutines.sync.Semaphore(5)
+            accounts.forEach { email -> launch {
+                turns.acquire()
                 val status = withContext(Dispatchers.IO) {
                     try {
                         val quota = CloudDrive.authed(context, email) { CloudDrive.quota(it, email) }
@@ -513,9 +516,13 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                         AccountStatus(loading = false, error = e.message ?: e.javaClass.simpleName)
                     }
                 }
+                turns.release()
                 accountQuotas = accountQuotas + (email to status)
-            }
+            } }
         }
+    }
+    LaunchedEffect(browserMode, cloudFolder, viewerItems == null) {
+        if (browserMode == "雲端" && viewerItems == null) CloudDrive.warmUp(context)
     }
     LaunchedEffect(browserMode) {
         if (browserMode == "雲端" && !cloudFresh && !cloudLoading) {
@@ -990,7 +997,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         withContext(Dispatchers.IO) {
             // The video on screen gets the whole connection until it has a reserve.
             fun mayLoad() = isActive && CloudImages.appVisible && !CloudImages.playerBusy
-            suspend fun waitForTurn() { 
+            suspend fun waitForTurn() {
                 while (isActive && !mayLoad()) delay(if (CloudImages.appVisible) 200L else 2_000L)
             }
             suspend fun loadNeighbors(seconds: Int) {
