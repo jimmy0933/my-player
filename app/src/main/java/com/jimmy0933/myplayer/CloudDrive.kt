@@ -6,7 +6,6 @@ import android.content.Intent
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -50,7 +49,6 @@ class DriveHttpException(val code: Int, val reason: String?, message: String) : 
  */
 object CloudDrive {
     const val FOLDER_NAME = "MyPlayer 備份"
-    const val KEY_PREFIX = "gdrive:"
     /** Left free in every account (Gmail and Photos share the same storage). */
     const val RESERVE_BYTES = 1L shl 30
     private const val SCOPE = "https://www.googleapis.com/auth/drive.file"

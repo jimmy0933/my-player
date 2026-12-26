@@ -792,11 +792,11 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     }
     // Background upload progress: shown in the cloud tab, final result as a notice once.
     val backupInfos by remember(context) {
-        WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(CloudBackupWorker.WORK_NAME)
+        WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(CloudBackupWorker.workName)
     }.collectAsState(initial = emptyList())
     val backupInfo = backupInfos.lastOrNull()
     val restoreInfos by remember(context) {
-        WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(CloudRestoreWorker.WORK_NAME)
+        WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(CloudRestoreWorker.workName)
     }.collectAsState(initial = emptyList())
     val restoreInfo = restoreInfos.lastOrNull()
     /** Text + fraction (-1 = indeterminate) for the in-app transfer bar; null when idle. */

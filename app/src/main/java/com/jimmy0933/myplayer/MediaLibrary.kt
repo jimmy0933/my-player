@@ -3,7 +3,6 @@ package com.jimmy0933.myplayer
 import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
-import android.os.Build
 import android.provider.MediaStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -148,15 +147,6 @@ object PlayerMath {
         val delta = side.coerceIn(-1, 1) * 10_000L
         val target = (currentMs.coerceAtLeast(0L) + delta).coerceAtLeast(0L)
         return if (durationMs > 0L) target.coerceAtMost(durationMs) else target
-    }
-    fun videoNeighbor(videoIndices: List<Boolean>, index: Int, step: Int): Int? {
-        if (index !in videoIndices.indices || step == 0) return null
-        var p = index + if (step > 0) 1 else -1
-        while (p in videoIndices.indices) {
-            if (videoIndices[p]) return p
-            p += if (step > 0) 1 else -1
-        }
-        return null
     }
     /** Zero keeps the controls visible; supported nonzero delays are in seconds. */
     val progressHideDelayOptions = listOf(1, 2, 3, 5, 10, 15, 30, 0)

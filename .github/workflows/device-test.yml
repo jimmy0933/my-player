@@ -1,0 +1,62 @@
+name: Device test
+
+# The release APK on emulators. Separate from the release, so a slow or failing
+# emulator never blocks publishing.
+on:
+  push:
+    branches: [main, 'claude/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: my-player-device-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {api: 34, gpu: swiftshader_indirect}
+          - {api: 36, gpu: swangle_indirect}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Unit tests and release APK, signed with a key made for this run
+        run: |
+          command -v ffmpeg || (sudo apt-get update -q && sudo apt-get install -yq ffmpeg)
+          export MYPLAYER_KEYSTORE_PATH="$RUNNER_TEMP/test.jks" MYPLAYER_KEYSTORE_PASSWORD=for-tests MYPLAYER_KEY_ALIAS=test MYPLAYER_KEY_PASSWORD=for-tests
+          keytool -genkeypair -keystore "$MYPLAYER_KEYSTORE_PATH" -storepass for-tests -keypass for-tests -alias test -keyalg RSA -validity 30 -dname CN=test
+          gradle --no-daemon :app:testDebugUnitTest :app:assembleRelease
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          ram-size: 4096M
+          disable-animations: true
+          # The emulator's own H.264 decoder and its Vulkan can take the whole emulator down.
+          emulator-options: -no-window -gpu ${{ matrix.gpu }} -no-snapshot -noaudio -no-boot-anim -feature -HardwareDecoder,-Vulkan
+          script: python3 .github/release-test.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: device-test-${{ matrix.api }}
+          path: device-out
+          retention-days: 7

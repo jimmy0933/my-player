@@ -12,8 +12,8 @@ android {
         applicationId = "com.jimmy0933.myplayer"
         minSdk = 30
         targetSdk = 35
-        versionCode = 11073
-        versionName = "1.1.73"
+        versionCode = 11074
+        versionName = "1.1.74"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     compileOptions {
@@ -23,6 +23,8 @@ android {
     kotlinOptions { jvmTarget = "17" }
 
     buildFeatures { compose = true }
+    // The app itself is Chinese only; libraries bring some eighty languages.
+    androidResources { localeFilters += listOf("en", "zh-rTW", "zh-rHK", "zh-rCN") }
     signingConfigs {
         create("actions") {
             val keystore = System.getenv("MYPLAYER_KEYSTORE_PATH")
@@ -53,7 +55,6 @@ android {
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.09.01"))
     implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")

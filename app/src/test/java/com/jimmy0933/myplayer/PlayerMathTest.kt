@@ -12,13 +12,10 @@ class PlayerMathTest {
         assertEquals(0L, PlayerMath.seek(10000, -200f, 100000))
         assertEquals(100000L, PlayerMath.seek(95000, 9999f, 100000))
     }
-    @Test fun gestureAndVideoNavigation() {
+    @Test fun centerTapZone() {
         assertTrue(PlayerMath.centerTap(500f, 500f, 1000f, 1000f))
         assertFalse(PlayerMath.centerTap(500f, 950f, 1000f, 1000f))
         assertFalse(PlayerMath.centerTap(50f, 500f, 1000f, 1000f))
-        assertEquals(3, PlayerMath.videoNeighbor(listOf(false, true, false, true), 1, 1))
-        assertEquals(1, PlayerMath.videoNeighbor(listOf(false, true, false, true), 3, -1))
-        assertNull(PlayerMath.videoNeighbor(listOf(false, true, false, true), 3, 1))
     }
     @Test fun doubleTapSeekZonesAndVideoBounds() {
         assertEquals(-1, PlayerMath.doubleTapSeekSide(10f, 1000f))
