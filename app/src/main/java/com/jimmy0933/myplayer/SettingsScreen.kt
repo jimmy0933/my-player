@@ -36,6 +36,9 @@ internal fun SettingsScreen(
     onCopyLog: () -> Unit,
     onClearLog: () -> Unit,
     onCloudAccounts: () -> Unit,
+    /** Takes effect at once, without 儲存. */
+    wifiOnly: Boolean,
+    onWifiOnly: (Boolean) -> Unit,
     /** Whether the settings file is kept up to date; null before the first export. */
     settingsFileStatus: String?,
     onExportSettings: () -> Unit,
@@ -81,6 +84,14 @@ internal fun SettingsScreen(
                         SettingsRow(Icons.Default.Cloud, "雲端帳號管理",
                             if (cloudAccountCount == 0) "尚未新增帳號" else "$cloudAccountCount 個帳號 · 新增、排序、查看空間",
                             onClick = onCloudAccounts)
+                        CardDivider()
+                        SettingsRow(Icons.Default.Wifi, "只用 Wi-Fi 備份和下載",
+                            if (wifiOnly) "沒有 Wi-Fi 時暫停，連上後自動繼續" else "目前也會使用行動網路",
+                            onClick = { onWifiOnly(!wifiOnly) }) {
+                            Switch(checked = wifiOnly, onCheckedChange = onWifiOnly,
+                                colors = SwitchDefaults.colors(checkedTrackColor = UiColors.Mint,
+                                    checkedThumbColor = UiColors.Background))
+                        }
                     }
                     Text("只有你選擇「備份到 Google 雲端」的檔案會上傳到雲端硬碟的「${CloudDrive.FOLDER_NAME}」資料夾。",
                         color = UiColors.Subtle, fontSize = 12.sp, lineHeight = 17.sp,

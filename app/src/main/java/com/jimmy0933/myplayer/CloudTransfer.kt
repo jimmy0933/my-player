@@ -8,11 +8,9 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.work.BackoffPolicy
-import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
-import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequest
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
@@ -40,14 +38,17 @@ open class TransferQueue(
         resume(context)
     }
 
-    /** Continues the queue now, also when a retry is still waiting for its delay. */
-    fun resume(context: Context) {
+    /**
+     * Continues the queue now, also when a retry is still waiting for its delay.
+     * [restart] stops a running run first, so that it follows a changed network choice.
+     */
+    fun resume(context: Context, restart: Boolean = false) {
         val request = OneTimeWorkRequest.Builder(worker)
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setConstraints(TransferNetwork.constraints(context))
             .setBackoffCriteria(BackoffPolicy.LINEAR, 1, TimeUnit.MINUTES)
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(workName,
-            if (active) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.REPLACE, request)
+            if (active && !restart) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.REPLACE, request)
     }
 
     /**

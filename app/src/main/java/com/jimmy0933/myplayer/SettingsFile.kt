@@ -25,7 +25,8 @@ internal data class SavedSettings(
     val progressHideDelay: Int = 5,
     val playButton: Boolean = false,
     val sort: String = "最新",
-    val listMode: Boolean = false
+    val listMode: Boolean = false,
+    val wifiOnly: Boolean = false
 ) {
     fun toJson(): String = JSONObject()
         .put("app", APP).put("format", FORMAT)
@@ -45,6 +46,7 @@ internal data class SavedSettings(
         .put("progressHideDelay", progressHideDelay)
         .put("playButton", playButton)
         .put("sort", sort).put("listMode", listMode)
+        .put("wifiOnly", wifiOnly)
         .toString(2)
 
     /**
@@ -92,7 +94,8 @@ internal data class SavedSettings(
                 progressBottomOffset = json.optDouble("progressBottomOffset", 0.0).toFloat(),
                 progressHideDelay = json.optInt("progressHideDelay", none.progressHideDelay),
                 playButton = json.optBoolean("playButton"),
-                sort = json.optString("sort", none.sort), listMode = json.optBoolean("listMode")
+                sort = json.optString("sort", none.sort), listMode = json.optBoolean("listMode"),
+                wifiOnly = json.optBoolean("wifiOnly")
             )
         }
 
@@ -116,7 +119,7 @@ internal object SettingsFile {
     /** Preferences whose change makes the file out of date. */
     val watched = setOf("cloud_accounts", "favorites", "favorite_folders", "progress_size",
         "progress_opacity", "progress_bottom_offset", "progress_hide_delay_seconds",
-        "progress_play_button", "sort", "list", LINKED)
+        "progress_play_button", "sort", "list", TransferNetwork.WIFI_ONLY, LINKED)
 
     val file: File get() = File(MediaOperations.storageRoot(), "$PLACE/$NAME")
 
@@ -156,7 +159,8 @@ internal object SettingsFile {
             progressHideDelay = prefs.getInt("progress_hide_delay_seconds", 5),
             playButton = prefs.getBoolean("progress_play_button", false),
             sort = prefs.getString("sort", null) ?: "最新",
-            listMode = prefs.getBoolean("list", false)
+            listMode = prefs.getBoolean("list", false),
+            wifiOnly = TransferNetwork.wifiOnly(context)
         )
     }
 

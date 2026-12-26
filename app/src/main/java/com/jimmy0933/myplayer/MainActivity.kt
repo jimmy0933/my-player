@@ -178,6 +178,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         mutableIntStateOf(PlayerMath.progressHideDelaySeconds(prefs.getInt("progress_hide_delay_seconds", 5)))
     }
 
+    var wifiOnly by remember { mutableStateOf(TransferNetwork.wifiOnly(context)) }
+
     // Optional Google Drive backup (drive.file scope: only files this app uploaded).
     // The list was read completely since the app started (not only from the saved copy).
     var cloudFresh by remember { mutableStateOf(false) }
@@ -504,6 +506,10 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         runCatching { importSettingsLauncher.launch(arrayOf("*/*")) }
             .onFailure { tell("此裝置無法開啟檔案選擇畫面") }
     }
+    fun changeWifiOnly(value: Boolean) {
+        wifiOnly = value
+        scope.launch(Dispatchers.IO) { TransferNetwork.setWifiOnly(context, value) }
+    }
     fun exportSettings() {
         if (!MediaOperations.hasAllFilesAccess()) {
             // Without all-files access Android's own "save as" screen writes the file.
@@ -553,6 +559,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             showPlayButton = saved.playButton
             sort = saved.sort
             listMode = saved.listMode
+            changeWifiOnly(saved.wifiOnly)
             prefs.edit().putFloat("progress_size", progressSize)
                 .putFloat("progress_opacity", progressOpacity)
                 .putInt("progress_hide_delay_seconds", progressHideDelay)
@@ -689,7 +696,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             }
             CloudBackupWorker.enqueue(context, local)
             selected = emptySet()
-            notice = "已加入雲端備份：${local.size} 個（背景上傳，已備份的會略過）"
+            notice = "已加入雲端備份：${local.size} 個" +
+                if (TransferNetwork.waitingForWifi(context)) "，連上 Wi-Fi 後開始" else "（背景上傳，已備份的會略過）"
         }
     }
     /** Continues the saved queue; [quiet] = automatic, without network complaints. */
@@ -706,7 +714,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 if (!quiet) throw e // offline: the queued work waits for a network
             }
             CloudBackupWorker.resume(context)
-            notice = "繼續未完成的備份：${CloudBackupWorker.pending(context)} 個"
+            notice = "${if (TransferNetwork.waitingForWifi(context)) "連上 Wi-Fi 後" else ""}繼續未完成的備份：${CloudBackupWorker.pending(context)} 個"
         }
     }
     // Opening the app continues a backup that failed or is waiting for its next
@@ -716,7 +724,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         if (withContext(Dispatchers.IO) { CloudBackupWorker.stalled(context) }) resumeBackup(quiet = true)
         if (withContext(Dispatchers.IO) { CloudRestoreWorker.stalled(context) }) {
             CloudRestoreWorker.resume(context)
-            notice = "繼續未完成的下載"
+            notice = if (TransferNetwork.waitingForWifi(context)) "連上 Wi-Fi 後繼續未完成的下載" else "繼續未完成的下載"
         }
     }
     /** Looks for videos with identical content, in all of the cloud or on the whole phone. */
@@ -787,7 +795,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             }
             CloudRestoreWorker.enqueue(context, items)
             selected = emptySet()
-            notice = "已加入下載：${items.size} 個（背景下載回原資料夾，本機已有的會略過）"
+            notice = "已加入下載：${items.size} 個" +
+                if (TransferNetwork.waitingForWifi(context)) "，連上 Wi-Fi 後開始" else "（背景下載回原資料夾，本機已有的會略過）"
         }
     }
     // Background upload progress: shown in the cloud tab, final result as a notice once.
@@ -804,7 +813,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         if (info == null) return null
         return when (info.state) {
             WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED ->
-                if (info.runAttemptCount > 0) "$verb 中斷，稍後會自動接續…" to -1f else "$verb 等待網路或系統排程…" to -1f
+                if (wifiOnly && TransferNetwork.waitingForWifi(context)) "$verb 等待 Wi-Fi…" to -1f
+                else if (info.runAttemptCount > 0) "$verb 中斷，稍後會自動接續…" to -1f else "$verb 等待網路或系統排程…" to -1f
             WorkInfo.State.RUNNING -> {
                 val p = info.progress
                 val total = p.getInt(CloudBackupWorker.TOTAL, 0)
@@ -1733,6 +1743,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                     else -> null
                 }
             },
+            wifiOnly = wifiOnly,
+            onWifiOnly = { changeWifiOnly(it) },
             onExportSettings = { exportSettings() },
             onImportSettings = { importSettings() },
             onDismiss = { showSettings = false },

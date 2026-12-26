@@ -154,6 +154,16 @@ def background():
     line = wait("the end of the job", lambda: re.search(r"CloudRestoreWorker.*結束：.*", log()), 90).group(0)
     assert "成功 0，略過 1，失敗 1 / 2，佇列剩 1" in line, line
     assert "無法以前景服務執行" not in log(), "no foreground service"
+    # A changed network choice reaches the download that waits for its next try.
+    press("^更多功能$")
+    press("^設定$")
+    press("^只用 Wi-Fi 備份和下載$")
+    seen("^沒有 Wi-Fi 時暫停")
+    time.sleep(5)
+    runs = log().count("CloudRestoreWorker: 結束")
+    press("^只用 Wi-Fi 備份和下載$")
+    seen("^目前也會使用行動網路$")
+    wait("another run", lambda: log().count("CloudRestoreWorker: 結束") > runs, 60)
 
 
 def main():
