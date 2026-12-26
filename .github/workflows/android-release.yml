@@ -225,7 +225,13 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · review: safer cloud folder delete
+          # My Player v$VERSION · back up on Wi-Fi only
+
+          - 設定 → 只用 Wi-Fi 備份和下載: backups and downloads wait for Wi-Fi, stop when it is
+            lost and go on by themselves. Off by default. Playing cloud videos is not affected.
+          - Applies at once, also to a transfer that is running, and is kept in the settings file.
+
+          ## v1.1.73 · review: safer cloud folder delete
 
           - Deleting a cloud folder waits for a running backup, and keeps the folder if it
             holds files that were not in the list, instead of removing them with it.
