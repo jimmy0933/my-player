@@ -109,11 +109,14 @@ object Duplicates {
 
     /** null if the file cannot be read: it is then never reported as a duplicate. */
     private suspend fun digest(context: Context, media: LocalMedia, full: Boolean,
-                               onRead: (Int) -> Unit): String? = try {
+                               onRead: (Long) -> Unit): String? = try {
         val digest = MessageDigest.getInstance("MD5")
         val buffer = ByteArray(1024 * 1024)
         (context.contentResolver.openFileDescriptor(media.uri, "r")
             ?: throw IOException("無法開啟檔案")).use { descriptor ->
+            // Same file, unchanged since it was last read: a changed one has another time.
+            val changed = android.system.Os.fstat(descriptor.fileDescriptor).st_mtime
+            if (full) VideoPrints.get("md5", media, changed)?.let { onRead(media.size); return it }
             FileInputStream(descriptor.fileDescriptor).use { input ->
                 if (full) {
                     while (true) {
@@ -121,8 +124,10 @@ object Duplicates {
                         val n = input.read(buffer)
                         if (n < 0) break
                         digest.update(buffer, 0, n)
-                        onRead(n)
+                        onRead(n.toLong())
                     }
+                    return digest.digest().joinToString("") { "%02x".format(it) }
+                        .also { VideoPrints.put("md5", media, changed, it) }
                 } else for (position in listOf(0L, media.size / 2, (media.size - buffer.size).coerceAtLeast(0))) {
                     coroutineContext.ensureActive()
                     input.channel.position(position)
@@ -144,13 +149,22 @@ object Duplicates {
     }
 }
 
-/** One duplicate check; kept outside the dialog so playing a video does not lose it. */
+/** One duplicate check; [DuplicateWorker] fills it, so it goes on without the dialog. */
 class DuplicateCheck(val cloud: Boolean) {
     /** null while still checking. */
     var found by mutableStateOf<List<DuplicateGroup>?>(null)
     var progress by mutableFloatStateOf(-1f)
     var step by mutableStateOf("正在尋找重複影片…")
     var error by mutableStateOf<String?>(null)
+    /** What the cloud check read, for the cloud tab. */
+    @Volatile var listing: CloudDrive.Listing? = null
+    val running: Boolean get() = found == null && error == null
+    /** False if the shown percentage stays the same: many reports a second are normal. */
+    fun report(value: Float): Boolean {
+        if ((value * 100).toInt() == (progress * 100).toInt() && progress >= 0f) return false
+        progress = value
+        return true
+    }
     /** Keys chosen for deletion. */
     var marked by mutableStateOf(emptySet<String>())
 
@@ -167,6 +181,8 @@ internal fun DuplicatesDialog(
     existing: Set<String>,
     onPlay: (LocalMedia) -> Unit,
     onDelete: (List<LocalMedia>) -> Unit,
+    onCancel: () -> Unit,
+    /** While checking this only hides the window. */
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -203,6 +219,13 @@ internal fun DuplicatesDialog(
                         Spacer(Modifier.height(14.dp))
                         Text(check.step + if (check.progress >= 0f) " ${(check.progress * 100).toInt()}%" else "",
                             color = Color.White)
+                        Spacer(Modifier.height(10.dp))
+                        Text("可以先離開這裡或切到其他 App，檢查會在背景繼續，完成後通知你。",
+                            color = UiColors.Subtle, fontSize = 13.sp,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        Spacer(Modifier.height(20.dp))
+                        Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("在背景繼續") }
+                        TextButton(onClick = onCancel) { Text("取消檢查", color = SettingsColors.Danger) }
                     }
                     groups.isEmpty() -> Message(Icons.Default.CheckCircle, "沒有重複的影片",
                         "已比對檔案內容，以及長度相同的影片的畫面和檔名。")
@@ -218,7 +241,8 @@ internal fun DuplicatesDialog(
                                     .clip(RoundedCornerShape(16.dp)).background(SettingsColors.Card)
                                     .padding(vertical = 8.dp)) {
                                     Text(if (group.exact) "完全相同 · ${group.items.size} 個"
-                                        else "疑似重複 · ${group.items.size} 個（檔案內容不同）",
+                                        else "疑似重複 · ${group.items.size} 個" +
+                                            if (group.spare.isEmpty()) "（檔案內容不同）" else "（其中 ${group.spare.size} 個有完全相同的檔案）",
                                         color = if (group.exact) UiColors.Lavender else SettingsColors.Warning, fontSize = 13.sp,
                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
                                     group.items.forEach { item ->

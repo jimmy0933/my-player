@@ -225,7 +225,13 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · watch history in the main account
+          # My Player v$VERSION · duplicate check in the background
+
+          - The check for duplicate videos goes on after closing its window or leaving the app,
+            with its progress in a notification and above the gallery, and tells when it is done.
+          - Videos already compared are remembered: an interrupted or repeated check is faster.
+
+          ## v1.1.78 · watch history in the main account
 
           - The main account also keeps which videos were watched, where to go on in videos on
             the phone, and the last video of each folder. It returns with the main account.

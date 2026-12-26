@@ -88,13 +88,16 @@ object VideoLikeness {
             val file = CloudThumbs.load(context, media) ?: return listOf(null)
             return listOf(BitmapFactory.decodeFile(file.path)?.let(::fingerprint))
         }
+        VideoPrints.get("pictures", media, media.dateAdded)?.let { saved ->
+            return saved.split(',').map { it.toLongOrNull() }
+        }
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(context, media.uri)
             listOf(25, 50, 75).map { percent ->
                 retriever.getScaledFrameAtTime(media.durationMs * 10 * percent,
                     MediaMetadataRetriever.OPTION_CLOSEST, 160, 160)?.let(::fingerprint)
-            }
+            }.also { VideoPrints.put("pictures", media, media.dateAdded, it.joinToString(",") { p -> p?.toString() ?: "-" }) }
         } catch (e: Exception) {
             AppLog.w("Duplicates", "無法取得畫面 ${AppLog.file(media.name)}：${e.message}")
             listOf(null)

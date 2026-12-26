@@ -79,6 +79,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         AppLog.init(this)
         externalVideoRequest = ExternalVideoIntents.parse(intent, ++nextExternalRequestId)
+        if (intent?.getBooleanExtra(DuplicateRun.SHOW, false) == true) DuplicateRun.open = true
         window.statusBarColor = android.graphics.Color.rgb(11, 17, 32)
         window.navigationBarColor = android.graphics.Color.rgb(11, 17, 32)
         setContent {
@@ -96,6 +97,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.getBooleanExtra(DuplicateRun.SHOW, false)) DuplicateRun.open = true
         externalVideoRequest = ExternalVideoIntents.parse(intent, ++nextExternalRequestId)
     }
 }
@@ -197,8 +199,6 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     // The list was read completely since the app started (not only from the saved copy).
     var cloudFresh by remember { mutableStateOf(false) }
     var cloudMedia by remember { mutableStateOf(emptyList<LocalMedia>()) }
-    var duplicateCheck by remember { mutableStateOf<DuplicateCheck?>(null) }
-    var duplicateJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     // Result of 檢查備份: what was checked, how many files, which are not in the cloud.
     var backupCheck by remember { mutableStateOf<Triple<String, Int, List<LocalMedia>>?>(null) }
     var cloudFolders by remember { mutableStateOf(emptySet<String>()) }
@@ -932,40 +932,40 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     }
     /** Looks for videos with identical content, in all of the cloud or on the whole phone. */
     fun findDuplicates(cloud: Boolean) {
-        duplicateJob?.cancel()
-        val check = DuplicateCheck(cloud)
-        duplicateCheck = check
-        if (!cloud) {
-            val items = gallery
-            duplicateJob = scope.launch {
-                check.step = "比對影片內容"
-                val exact = Duplicates.onPhone(context, items) { check.progress = it }
-                check.step = "比對影片畫面"
-                check.found = Duplicates.withLookalikes(context, items, exact) { check.progress = it }
-            }
+        DuplicateRun.check?.takeIf { it.running }?.let {
+            if (it.cloud == cloud) DuplicateRun.open = true
+            else notice = "正在檢查${if (it.cloud) "雲端" else "本機"}重複影片，請等完成或取消後再試"
             return
         }
-        withAccounts {
-            try {
-                val listing = withContext(Dispatchers.IO) { CloudDrive.listAll(context) }
-                listing.needAuth.firstOrNull()?.let { throw it }
-                if (listing.errors.isNotEmpty())
-                    throw java.io.IOException("有帳號讀取失敗：${listing.errors.first()}")
-                cloudMedia = listing.items
-                cloudFolders = listing.folders
-                val exact = Duplicates.inCloud(listing.items)
-                check.step = "比對影片畫面"
-                // Its own job, so closing the window stops it.
-                duplicateJob = scope.launch {
-                    check.found = Duplicates.withLookalikes(context, listing.items, exact) { check.progress = it }
-                }
-            } catch (e: CloudAuthRequired) {
-                throw e // asks to reconnect, then runs this again
-            } catch (e: java.io.IOException) {
-                AppLog.e("Duplicates", "雲端重複檢查失敗", e)
-                check.error = e.message ?: "請稍後再試"
-            }
+        fun start() {
+            if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(
+                    Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            DuplicateRun.start(context, cloud)
         }
+        if (!cloud) start() else withAccounts {
+            // Google's consent can only be asked for here, not in the background.
+            withContext(Dispatchers.IO) {
+                CloudDrive.accounts(context).forEach { CloudDrive.tokenBlocking(context, it) }
+            }
+            start()
+        }
+    }
+    // A result from before Android closed the app.
+    LaunchedEffect(Unit) {
+        if (DuplicateRun.check == null && !openedExternally) DuplicateRun.load(context)?.let {
+            if (DuplicateRun.check == null) DuplicateRun.check = it
+        }
+    }
+    LaunchedEffect(DuplicateRun.check, DuplicateRun.check?.found) {
+        val check = DuplicateRun.check?.takeIf { it.cloud && it.found != null } ?: return@LaunchedEffect
+        val listing = check.listing
+        if (listing != null) {
+            cloudMedia = listing.items
+            cloudFolders = listing.folders
+        } else if (cloudMedia.isEmpty()) withContext(Dispatchers.IO) { CloudListCache.load(context) }
+            ?.let { (items, folders) -> if (cloudMedia.isEmpty()) { cloudMedia = items; cloudFolders = folders } }
+        check.listing = null
     }
     fun checkBackup(scopeName: String, items: List<LocalMedia>) {
         if (items.isEmpty()) { notice = "這裡沒有本機照片或影片"; return }
@@ -1491,8 +1491,24 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             cloudLoading = cloudLoading,
             onCloudConnect = { loadCloud() },
             transferLines = listOfNotNull(uploadLine?.let { Triple("上傳", it.first, it.second) },
-                downloadLine?.let { Triple("下載", it.first, it.second) }),
-            onCancelTransfer = { kind ->
+                downloadLine?.let { Triple("下載", it.first, it.second) },
+                DuplicateRun.check?.takeIf { !DuplicateRun.open }?.let { check ->
+                    val found = check.found
+                    Triple("檢查重複", when {
+                        check.error != null -> "重複影片檢查失敗，點這裡查看"
+                        found == null -> "檢查${if (check.cloud) "雲端" else "本機"}重複影片 · ${check.step}" +
+                            if (check.progress >= 0f) " ${(check.progress * 100).toInt()}%" else ""
+                        found.isEmpty() -> "檢查完成，沒有重複的影片"
+                        else -> "找到 ${found.size} 組重複影片，點這裡查看"
+                    }, if (check.running) check.progress else 1f)
+                }),
+            onTransferClick = { kind -> if (kind == "檢查重複") DuplicateRun.open = true },
+            onCancelTransfer = cancel@{ kind ->
+                if (kind == "檢查重複") {
+                    if (DuplicateRun.check?.running == true) notice = "已取消檢查重複影片"
+                    DuplicateRun.close(context)
+                    return@cancel
+                }
                 if (kind == "上傳") CloudBackupWorker.cancel(context) else CloudRestoreWorker.cancel(context)
                 AppLog.i("Cloud", "使用者取消$kind")
                 notice = "已取消$kind（已完成的檔案保留）"
@@ -1714,14 +1730,15 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     }
 
     // Hidden while one of its videos is playing; comes back afterwards.
-    duplicateCheck?.takeIf { inViewer == null }?.let { check ->
+    DuplicateRun.check?.takeIf { DuplicateRun.open && inViewer == null }?.let { check ->
         val source = if (check.cloud) cloudMedia else gallery
         DuplicatesDialog(
             check = check,
             existing = remember(source) { source.map { it.key }.toSet() },
             onPlay = { item -> viewerItems = listOf(item); viewerIndex = 0 },
             onDelete = { items -> if (check.cloud) cloudTrashItems = items else requestDelete(items) },
-            onDismiss = { duplicateJob?.cancel(); duplicateCheck = null }
+            onCancel = { DuplicateRun.close(context); notice = "已取消檢查重複影片" },
+            onDismiss = { if (check.running) DuplicateRun.open = false else DuplicateRun.close(context) }
         )
     }
 

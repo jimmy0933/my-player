@@ -102,6 +102,7 @@ fun GalleryScreen(
     /** Running background transfers: kind ("上傳"/"下載"), text, fraction (-1 unknown). */
     transferLines: List<Triple<String, String, Float>> = emptyList(),
     onCancelTransfer: (String) -> Unit = {},
+    onTransferClick: (String) -> Unit = {},
     /** Queued backups that are not running right now; 0 hides the menu entry. */
     unfinishedBackups: Int = 0,
     cloudAll: List<LocalMedia> = emptyList(),
@@ -465,10 +466,15 @@ fun GalleryScreen(
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)
                     .clip(RoundedCornerShape(10.dp)).background(UiColors.Panel)
+                    .clickable(enabled = kind == "檢查重複") { onTransferClick(kind) }
                     .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(if (kind == "上傳") Icons.Default.CloudUpload else Icons.Default.CloudDownload,
+                Icon(when (kind) {
+                    "上傳" -> Icons.Default.CloudUpload
+                    "下載" -> Icons.Default.CloudDownload
+                    else -> Icons.Default.ContentCopy
+                },
                     null, tint = UiColors.Mint, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
