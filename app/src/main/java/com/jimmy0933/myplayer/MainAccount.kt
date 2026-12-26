@@ -6,7 +6,7 @@ import java.io.IOException
 
 /**
  * The main cloud account: one Google account whose Drive holds only the app's own
- * settings (list of backup accounts, favourites, player settings). New backups never
+ * settings (list of backup accounts, favourites, player settings) and watch history. New backups never
  * go there. It need not be one of the backup accounts.
  */
 internal object MainAccount {
@@ -30,12 +30,14 @@ internal object MainAccount {
 
     /** [seen]: the file there that may be replaced; null if there is none or it is unknown. */
     fun set(context: Context, email: String, seen: String?) {
-        prefs(context).edit().putString(EMAIL, email).putString(SEEN, seen).remove(SAVED_AT).apply()
+        prefs(context).edit().putString(EMAIL, email).putString(SEEN, seen).remove(SAVED_AT)
+            .apply { if (email(context) != email) remove(WatchHistorySync.SEEN) }.apply()
     }
 
     /** The settings already in Drive stay there. */
     fun clear(context: Context) {
-        prefs(context).edit().remove(EMAIL).remove(SEEN).remove(SAVED_AT).apply()
+        prefs(context).edit().remove(EMAIL).remove(SEEN).remove(SAVED_AT)
+            .remove(WatchHistorySync.SEEN).apply()
     }
 
     /** Accounts that may receive new backups. */

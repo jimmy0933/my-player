@@ -596,8 +596,8 @@ object CloudDrive {
     // ---- The app's settings in the main account, see MainAccount. ----
 
     /** Id and MD5 of the settings file, the newest if there are several. */
-    internal fun findSettings(token: String): Pair<String, String>? {
-        val query = "name = '${SettingsFile.NAME}' and mimeType = 'application/json' and trashed = false"
+    internal fun findSettings(token: String, name: String = SettingsFile.NAME): Pair<String, String>? {
+        val query = "name = '${quoteName(name)}' and mimeType = 'application/json' and trashed = false"
         return jsonRequest("$API/files?q=${q(query)}&fields=files(id,md5Checksum)&spaces=drive" +
             "&orderBy=modifiedTime%20desc", "GET", token, null)
             .optJSONArray("files")?.optJSONObject(0)
@@ -610,12 +610,12 @@ object CloudDrive {
     }
 
     /** Replaces file [id], or creates it complete in one request so it is never left empty. */
-    internal fun writeSettings(token: String, id: String?, text: String) {
+    internal fun writeSettings(token: String, id: String?, text: String, name: String = SettingsFile.NAME) {
         val boundary = "myplayer-${java.util.UUID.randomUUID()}"
         val connection = if (id != null) open("$UPLOAD/$id?uploadType=media&fields=id", "PATCH", token)
             else open("$UPLOAD?uploadType=multipart&fields=id", "POST", token)
         val body = if (id != null) text else settingsBody(boundary, JSONObject()
-            .put("name", SettingsFile.NAME).put("mimeType", "application/json")
+            .put("name", name).put("mimeType", "application/json")
             .put("parents", org.json.JSONArray().put(folderId(token))).toString(), text)
         try {
             connection.doOutput = true

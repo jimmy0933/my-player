@@ -225,7 +225,14 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · review: restored favourites are kept
+          # My Player v$VERSION · watch history in the main account
+
+          - The main account also keeps which videos were watched, where to go on in videos on
+            the phone, and the last video of each folder. It returns with the main account.
+          - Histories of several phones are merged, without asking. Entries for videos that are
+            not on the phone yet wait until the file is back.
+
+          ## v1.1.77 · review: restored favourites are kept
 
           - Restored favourites whose file is not on the phone yet are no longer lost, on the
             phone or in the main account: they return when the file is back.

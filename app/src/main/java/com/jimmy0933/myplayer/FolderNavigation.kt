@@ -146,7 +146,7 @@ object FolderNavigation {
 
 /** Remembers the last video played in each folder (local and cloud kept apart). */
 object FolderMemory {
-    private const val PREFIX = "folder_last_video:"
+    internal const val PREFIX = "folder_last_video:"
 
     /** Preference key for [folder]; cloud folders use their own keys. */
     fun key(folder: String, cloud: Boolean): String =

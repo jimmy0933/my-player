@@ -615,7 +615,7 @@ fun GalleryScreen(
                         Icon(Icons.Default.Cloud, null, tint = UiColors.Mint, modifier = Modifier.size(56.dp))
                         Spacer(Modifier.height(16.dp))
                         Text("以前用過 My Player？", color = Color.White, fontSize = 18.sp)
-                        Text("選擇主帳號，備份帳號、收藏和設定會一起帶回來。",
+                        Text("選擇主帳號，備份帳號、收藏、觀看紀錄和設定會一起帶回來。",
                             color = UiColors.Subtle, fontSize = 14.sp,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                         Spacer(Modifier.height(12.dp))

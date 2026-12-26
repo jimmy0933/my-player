@@ -251,7 +251,7 @@ fun CloudAccountsDialog(
                     }
                     // ---- Main account ----
                     item {
-                        SectionLabel("主帳號（只存 App 設定，不放備份）")
+                        SectionLabel("主帳號（只存設定與觀看紀錄，不放備份）")
                         var menu by remember { mutableStateOf(false) }
                         SettingsCard {
                             SettingsRow(Icons.Default.Star, mainAccount ?: "選擇主帳號", mainStatus,

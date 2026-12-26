@@ -176,6 +176,30 @@ class BackupStateTest {
     }
 
     @Test
+    fun watchHistoryMovesToAnotherPhone() {
+        val url = "https://www.googleapis.com/drive/v3/files/x?alt=media"
+        val a = WatchHistory.id("Movies", "a.mp4", 10)
+        val b = WatchHistory.id("Movies/Trip", "b|1.mp4", 20)
+        val history = WatchHistory(setOf(url, a, b), mapOf(a to 5_000L, b to 7_000L),
+            mapOf("cloud:Trip" to url, "local:Movies" to a, "local:Movies/Trip" to b), a)
+        org.junit.Assert.assertEquals(history, WatchHistory.parse(history.toJson()))
+        assertTrue(runCatching { WatchHistory.parse(savedSettings.toJson()) }.isFailure)
+        // Only a.mp4 is there, in another folder and under another number.
+        val (here, waiting) = history.resolve(
+            listOf(SavedSettings.LocalFile("content://media/9", "Download", "a.mp4", 10)))
+        org.junit.Assert.assertEquals(WatchHistory(setOf(url, "content://media/9"),
+            mapOf("content://media/9" to 5_000L),
+            mapOf("cloud:Trip" to url, "local:Movies" to "content://media/9"), "content://media/9"), here)
+        org.junit.Assert.assertEquals(
+            WatchHistory(setOf(b), mapOf(b to 7_000L), mapOf("local:Movies/Trip" to b)), waiting)
+        // This phone's own entries count over the other's.
+        val merged = WatchHistory(positions = mapOf(a to 9_000L), last = b) + history
+        org.junit.Assert.assertEquals(9_000L, merged.positions[a])
+        org.junit.Assert.assertEquals(b, merged.last)
+        assertTrue(history.resolve(emptyList()).second.last == a)
+    }
+
+    @Test
     fun mainAccountNeverReplacesAnotherPhonesSettings() {
         assertTrue(MainAccount.mayReplace(null, null, "mine"))
         assertTrue(MainAccount.mayReplace("old", "old", "mine"))

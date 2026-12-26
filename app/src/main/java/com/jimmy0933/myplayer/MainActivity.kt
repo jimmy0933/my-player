@@ -515,8 +515,29 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             else -> "尚未存到雲端，會自動再試；點這裡立即重試"
         }
     }
+    // The watch history goes there too, in its own file: after starting another video,
+    // after leaving the player and when the app is opened.
+    LaunchedEffect(playedVideos, lastPlayedVideoKey, viewerItems == null, mainAccount, loading, resumed) {
+        if (loading || openedExternally) return@LaunchedEffect
+        delay(5000)
+        val items = gallery
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                // Entries whose file came back count even without a main account.
+                val back = WatchHistorySync.merge(context, items)
+                WatchHistorySync.sync(context, items) || back
+            }
+        }
+        result.onFailure {
+            AppLog.w("Settings", "觀看紀錄未能存到主帳號", it)
+            if (it is CloudAuthRequired) mainProblem = "需要重新連結，點這裡處理"
+        }
+        // Read again even after a failure: some entries may have been added before it.
+        playedVideos = prefs.getStringSet("played_video_keys", emptySet()).orEmpty() + playedVideos
+        if (lastPlayedVideoKey == null) lastPlayedVideoKey = prefs.getString("last_played_video_key", null)
+    }
     val mainStatus = when {
-        mainAccount == null -> "備份帳號清單、收藏與設定存到它的雲端，重裝後可還原"
+        mainAccount == null -> "備份帳號清單、收藏、觀看紀錄與設定存到它的雲端，重裝後可還原"
         mainProblem != null -> mainProblem!!
         mainSavedAt == 0L -> "正在存到雲端…"
         else -> "自動儲存中 · 上次更新 " + java.text.SimpleDateFormat("M/d HH:mm", java.util.Locale.TAIWAN)
