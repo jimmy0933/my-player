@@ -42,6 +42,9 @@ object CloudImages {
     /** The video on screen is still filling its buffer: preloading must wait. */
     @Volatile var playerBusy = false
 
+    /** False while the app is not visible: nothing is loaded ahead then. */
+    @Volatile var appVisible = true
+
     /** Blocking: background transfers pause (up to [maxMs]) while a video needs the network. */
     fun yieldToPlayer(maxMs: Long) {
         var waited = 0L

@@ -123,4 +123,13 @@ class BackupStateTest {
             LogEntry("12-26 13:49:00", 'E', "Cloud", "失敗\n  java.io.IOException: x"),
             LogEntry("12-26 13:50:43", 'I', "Notice", "完成：3 個")), entries)
     }
+
+    @org.junit.Test
+    fun videoPartsStartAtFixedPlaces() {
+        val part = PartedSource.PART
+        org.junit.Assert.assertEquals(part, PartedSource.endOfPart(0, 3 * part))
+        org.junit.Assert.assertEquals(part, PartedSource.endOfPart(part - 1, 3 * part))
+        org.junit.Assert.assertEquals(2 * part, PartedSource.endOfPart(part, 3 * part))
+        org.junit.Assert.assertEquals(part + 5, PartedSource.endOfPart(part, part + 5))
+    }
 }

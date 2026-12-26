@@ -1002,18 +1002,7 @@ object CloudDrive {
             if (!keepGoing()) return false
             val spec = androidx.media3.datasource.DataSpec.Builder()
                 .setUri(media.uri).setPosition(position).setLength(length).build()
-            var writer: androidx.media3.datasource.cache.CacheWriter? = null
-            var stopped = false
-            writer = androidx.media3.datasource.cache.CacheWriter(source, spec, null) { _, _, _ ->
-                if (!stopped && !keepGoing()) { stopped = true; writer?.cancel() }
-            }
-            try {
-                writer.cache()
-            } catch (e: java.io.InterruptedIOException) {
-                if (stopped) return false
-                throw e
-            }
-            return true
+            return writeToCache(source, spec, keepGoing)
         }
         val head = PlayerMath.prefetchBytes(media.size, media.durationMs, seconds,
             (if (metered) 4 else 10) * mb)
@@ -1036,6 +1025,61 @@ object CloudDrive {
         val from = maxOf(index, head)
         // An index is a few MB even for a long film; anything larger is not one.
         return load(from, minOf(media.size - from, (if (metered) 4 else 10) * mb))
+    }
+
+    /** Larger videos are streamed only; a few of this size fit in the video cache. */
+    private const val STORE_WHOLE_BYTES = 300L * 1024 * 1024
+
+    private fun storable(media: LocalMedia) =
+        isCloud(media) && media.isVideo && media.size in 1..STORE_WHOLE_BYTES
+
+    /**
+     * Blocking: stores the rest of the playing video in the disk cache, so seeking
+     * needs no answer from Google. Parts the player is loading itself are left out.
+     * Returns whether the whole video is stored now (or is too large for it);
+     * false also when [keepGoing] stopped it.
+     */
+    @OptIn(UnstableApi::class)
+    fun storeVideo(context: Context, media: LocalMedia, keepGoing: () -> Boolean): Boolean {
+        if (!storable(media)) return true
+        val cache = videoCache(context)
+        val source = cacheFactory(context, media, CloudImages.http).createDataSource()
+        val key = "gdrive:" + media.uri.pathSegments.last()
+        var complete = true
+        var position = 0L
+        while (position < media.size) {
+            if (!keepGoing()) return false
+            val end = PartedSource.endOfPart(position, media.size)
+            val stored = cache.getCachedLength(key, position, end - position)
+            if (stored > 0) { position += stored; continue }
+            // Null while the player holds this part: it stores it itself.
+            val free = cache.startReadWriteNonBlocking(key, position, end - position)
+            if (free == null) { complete = false; position = end; continue }
+            if (free.isHoleSpan) cache.releaseHoleSpan(free)
+            val spec = androidx.media3.datasource.DataSpec.Builder()
+                .setUri(media.uri).setPosition(position).setLength(end - position).build()
+            if (!writeToCache(source, spec, keepGoing)) return false
+            position = end
+        }
+        return complete
+    }
+
+    /** False when [keepGoing] stopped it; what was loaded until then stays stored. */
+    @OptIn(UnstableApi::class)
+    private fun writeToCache(source: androidx.media3.datasource.cache.CacheDataSource,
+            spec: androidx.media3.datasource.DataSpec, keepGoing: () -> Boolean): Boolean {
+        var writer: androidx.media3.datasource.cache.CacheWriter? = null
+        var stopped = false
+        writer = androidx.media3.datasource.cache.CacheWriter(source, spec, null) { _, _, _ ->
+            if (!stopped && !keepGoing()) { stopped = true; writer?.cancel() }
+        }
+        try {
+            writer.cache()
+        } catch (e: java.io.InterruptedIOException) {
+            if (stopped) return false
+            throw e
+        }
+        return true
     }
 
     /**
@@ -1137,7 +1181,10 @@ object CloudDrive {
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
         return ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(cached)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(
+                    if (storable(media)) androidx.media3.datasource.DataSource.Factory {
+                        PartedSource(cached.createDataSource(), media.size)
+                    } else cached)
                 // Retry a failed network read several times before reporting an error.
                 .setLoadErrorHandlingPolicy(StreamErrors))
             .setLoadControl(loadControl)

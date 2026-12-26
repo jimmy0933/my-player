@@ -54,6 +54,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        CloudImages.appVisible = true
         CloudDrive.dropIdleConnections()
         runCatching {
             getSystemService(android.net.ConnectivityManager::class.java)
@@ -62,6 +63,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        CloudImages.appVisible = false
         runCatching {
             getSystemService(android.net.ConnectivityManager::class.java)
                 .unregisterNetworkCallback(networkChanges)
@@ -981,22 +983,48 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         val items = viewerItems ?: return@LaunchedEffect
         val neighbors = listOf(viewerIndex + 1, viewerIndex - 1)
             .mapNotNull { items.getOrNull(it) }.filter { CloudDrive.isCloud(it) }
-        if (neighbors.isEmpty()) return@LaunchedEffect
+        val current = items.getOrNull(viewerIndex)?.takeIf { CloudDrive.isCloud(it) && it.isVideo }
+        if (neighbors.isEmpty() && current == null) return@LaunchedEffect
+        val opened = android.os.SystemClock.elapsedRealtime()
         delay(600)
         withContext(Dispatchers.IO) {
+            // The video on screen gets the whole connection until it has a reserve.
+            fun mayLoad() = isActive && CloudImages.appVisible && !CloudImages.playerBusy
+            suspend fun waitForTurn() { 
+                while (isActive && !mayLoad()) delay(if (CloudImages.appVisible) 200L else 2_000L)
+            }
+            suspend fun loadNeighbors(seconds: Int) {
+                for (item in neighbors) {
+                    do {
+                        waitForTurn()
+                        if (!isActive) return
+                        val complete = runCatching { CloudImages.prefetch(context, item, seconds) { mayLoad() } }
+                            .onFailure { AppLog.w("Prefetch", "預先載入失敗：${AppLog.file(item.name)}：${it.message}") }
+                            .getOrDefault(true)
+                    } while (!complete)
+                }
+            }
+            var storeFailures = 0
+            // One round over the playing video; true when nothing is left to store.
+            suspend fun storeCurrent(): Boolean {
+                if (current == null) return true
+                waitForTurn()
+                if (!isActive) return true
+                return runCatching { CloudDrive.storeVideo(context, current) { mayLoad() } }
+                    .onFailure { AppLog.w("Prefetch", "邊播邊存失敗：${AppLog.file(current.name)}：${it.message}") }
+                    .getOrElse { ++storeFailures >= 3 }
+            }
             // A token may take Google seconds: have it before the swipe.
             neighbors.forEach { runCatching { CloudDrive.tokenFor(context, it) } }
-            // First what both need to start at once, then a longer piece of each.
-            for (seconds in listOf(5, 25)) for (item in neighbors) {
-                do {
-                    // The video on screen gets the whole connection until it has a reserve.
-                    while (isActive && CloudImages.playerBusy) delay(200)
-                    if (!isActive) break
-                    val complete = runCatching {
-                        CloudImages.prefetch(context, item, seconds) { isActive && !CloudImages.playerBusy }
-                    }.onFailure { AppLog.w("Prefetch", "預先載入失敗：${AppLog.file(item.name)}：${it.message}") }
-                        .getOrDefault(true)
-                } while (!complete)
+            // First what the neighbours need to start at once. Then, if this video is
+            // really being watched, the rest of it, and a longer piece of the others.
+            loadNeighbors(5)
+            delay((opened + 5_000L - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+            var stored = storeCurrent()
+            loadNeighbors(25)
+            while (isActive && !stored) {
+                delay(2_000)
+                stored = storeCurrent()
             }
         }
     }

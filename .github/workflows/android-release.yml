@@ -225,7 +225,13 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · no file names in the debug log, and a log viewer
+          # My Player v$VERSION · the playing cloud video is stored while you watch
+
+          - After about 5 s of watching, the rest of a cloud video (up to 300 MB)
+            is stored in the 1 GB cache, on Wi-Fi and mobile data, so seeking no
+            longer waits for Google. Swiping on or leaving the app stops it.
+
+          ## v1.1.68 · no file names in the debug log, and a log viewer
 
           - The debug log shows a code instead of file and folder names; the same
             file always has the same code. The old log with names is deleted once.
