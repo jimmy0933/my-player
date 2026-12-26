@@ -443,7 +443,7 @@ object CloudDrive {
                     there += name to item.size
                 }
             } catch (e: Exception) {
-                AppLog.e("Cloud", "複製雲端檔案失敗：${item.name}", e)
+                AppLog.e("Cloud", "複製雲端檔案失敗：${AppLog.file(item.name)}", e)
                 errors += "${item.name}：${e.message ?: e.javaClass.simpleName}"
             }
             onFile()
@@ -627,7 +627,7 @@ object CloudDrive {
             }
         }
         if (resumeAt != null && resumeAt > 0)
-            AppLog.i("CloudDrive", "${media.name} 從 ${readableSize(resumeAt)} / ${readableSize(total)} 接續上傳")
+            AppLog.i("CloudDrive", "${AppLog.file(media.name)} 從 ${readableSize(resumeAt)} / ${readableSize(total)} 接續上傳")
         val session = if (saved != null && resumeAt != null) saved.url else {
         val start = open("$UPLOAD?uploadType=resumable&fields=id,md5Checksum", "POST", tokenProvider())
         try {
@@ -690,7 +690,7 @@ object CloudDrive {
                     // Token rejected mid-upload (long videos outlive tokens): forget
                     // it so the next tokenProvider() call fetches a new one.
                     if (expired) forgetToken(usedToken)
-                    AppLog.w("CloudDrive", "${media.name} 上傳中斷（${e.javaClass.simpleName}），第 $failures 次重試")
+                    AppLog.w("CloudDrive", "${AppLog.file(media.name)} 上傳中斷（${e.javaClass.simpleName}），第 $failures 次重試")
                     Thread.sleep(2_000L * failures)
                     uploadStatus(session, total, tokenProvider()) { done -> finished = done }
                 }
@@ -719,7 +719,7 @@ object CloudDrive {
         val id = finished?.optString("id").orEmpty()
         val remote = finished?.optString("md5Checksum").orEmpty()
         if (id.isEmpty() || remote.isEmpty()) {
-            AppLog.w("CloudDrive", "${media.name} 已上傳，但 Google 沒有回傳檢查碼，未核對內容")
+            AppLog.w("CloudDrive", "${AppLog.file(media.name)} 已上傳，但 Google 沒有回傳檢查碼，未核對內容")
             return
         }
         val local = openAt(context, media, 0L).use(::md5)
@@ -849,7 +849,7 @@ object CloudDrive {
         if (media.size <= 0 || part.length() > media.size) part.delete()
         val have = part.length()
         if (have > 0) AppLog.i("CloudDrive",
-            "${media.name} 從 ${readableSize(have)} / ${readableSize(media.size)} 接續下載")
+            "${AppLog.file(media.name)} 從 ${readableSize(have)} / ${readableSize(media.size)} 接續下載")
         if (dir.usableSpace < media.size - have + 50L * 1024 * 1024)
             throw IllegalStateException("手機空間不足，需要 ${readableSize(media.size - have)}")
         try {
@@ -930,7 +930,7 @@ object CloudDrive {
                 // Only failures in a row count; a long file may see many in total.
                 if (received > before) failures = 0
                 if ((e is DriveHttpException && !expired && !e.temporary) || ++failures > DOWNLOAD_RETRIES) throw e
-                AppLog.w("CloudDrive", "${media.name} 下載中斷（${e.message}），從 $received 繼續，第 $failures 次")
+                AppLog.w("CloudDrive", "${AppLog.file(media.name)} 下載中斷（${e.message}），從 $received 繼續，第 $failures 次")
                 if (expired) {
                     forgetToken(token)
                     token = tokenFor(context, media)

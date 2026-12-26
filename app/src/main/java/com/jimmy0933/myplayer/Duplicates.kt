@@ -138,9 +138,9 @@ object Duplicates {
         }
         digest.digest().joinToString("") { "%02x".format(it) }
     } catch (e: IOException) {
-        AppLog.w("Duplicates", "略過 ${media.name}：${e.message}"); null
+        AppLog.w("Duplicates", "略過 ${AppLog.file(media.name)}：${e.message}"); null
     } catch (e: SecurityException) {
-        AppLog.w("Duplicates", "略過 ${media.name}：${e.message}"); null
+        AppLog.w("Duplicates", "略過 ${AppLog.file(media.name)}：${e.message}"); null
     }
 }
 

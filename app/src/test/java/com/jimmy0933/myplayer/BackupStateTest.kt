@@ -98,4 +98,29 @@ class BackupStateTest {
         org.junit.Assert.assertEquals(mb, PlayerMath.prefetchBytes(mb, 60_000, 5, 10 * mb))
         org.junit.Assert.assertEquals(10 * mb, PlayerMath.prefetchBytes(9_000 * mb, 600_000, 25, 10 * mb))
     }
+
+    @org.junit.Test
+    fun logHidesNames() {
+        val name = "X 上的：「我的 影片」 (2).mp4"
+        val code = AppLog.file(name)
+        org.junit.Assert.assertEquals(code, AppLog.file(name))
+        org.junit.Assert.assertTrue(code.startsWith("檔案#") && code.endsWith("(mp4)"))
+        org.junit.Assert.assertEquals("無法完成檔案 $code", AppLog.redact("無法完成檔案 $name"))
+        val folder = AppLog.folder("Movies/家庭旅行/")
+        org.junit.Assert.assertEquals("已複製到：$folder", AppLog.redact("已複製到：Movies/家庭旅行"))
+        org.junit.Assert.assertEquals("改名為：$folder", AppLog.redact("改名為：家庭旅行"))
+        org.junit.Assert.assertEquals("〈路徑〉: open failed: ENOENT (No such file or directory)",
+            AppLog.redact("/storage/emulated/0/DCIM/a b (1).mp4: open failed: ENOENT (No such file or directory)"))
+        org.junit.Assert.assertEquals("失敗：〈檔名〉：HTTP 403", AppLog.redact("失敗：unknown_1.MOV：HTTP 403"))
+        org.junit.Assert.assertEquals("$code 失敗", AppLog.redact("$code 失敗"))
+    }
+
+    @org.junit.Test
+    fun logEntriesKeepTheirDetails() {
+        val entries = LogEntry.parse("cut line\n12-26 13:49:00.538 E/Cloud: 失敗\n  java.io.IOException: x\n" +
+            "12-26 13:50:43.378 I/Notice: 完成：3 個\n")
+        org.junit.Assert.assertEquals(listOf(
+            LogEntry("12-26 13:49:00", 'E', "Cloud", "失敗\n  java.io.IOException: x"),
+            LogEntry("12-26 13:50:43", 'I', "Notice", "完成：3 個")), entries)
+    }
 }

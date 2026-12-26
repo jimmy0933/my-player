@@ -96,7 +96,7 @@ object VideoLikeness {
                     MediaMetadataRetriever.OPTION_CLOSEST, 160, 160)?.let(::fingerprint)
             }
         } catch (e: Exception) {
-            AppLog.w("Duplicates", "無法取得畫面 ${media.name}：${e.message}")
+            AppLog.w("Duplicates", "無法取得畫面 ${AppLog.file(media.name)}：${e.message}")
             listOf(null)
         } finally {
             runCatching { retriever.release() }

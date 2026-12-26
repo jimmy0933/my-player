@@ -46,6 +46,8 @@ internal fun SettingsScreen(
     var transparency by remember(opacity) { mutableFloatStateOf(1f - opacity) }
     var playBtn by remember(playButton) { mutableStateOf(playButton) }
     var offset by remember(bottomOffset) { mutableFloatStateOf(bottomOffset) }
+    var showLog by remember { mutableStateOf(false) }
+    if (showLog) LogScreen(onCopyLog) { showLog = false }
     var previewProgress by remember { mutableFloatStateOf(.4f) }
     val changed = scale != size || hideDelay != hideDelaySeconds || 1f - transparency != opacity ||
         playBtn != playButton || offset != bottomOffset
@@ -170,8 +172,12 @@ internal fun SettingsScreen(
                     // ---- Debug ----
                     SectionLabel("問題回報")
                     SettingsCard {
+                        SettingsRow(Icons.Default.Description, "查看除錯紀錄",
+                            "檔案與資料夾名稱以代號顯示", tint = UiColors.Lavender,
+                            onClick = { showLog = true })
+                        CardDivider()
                         SettingsRow(Icons.Default.ContentCopy, "複製除錯紀錄",
-                            "含裝置資訊與錯誤訊息，不含帳號權杖與檔案內容", tint = UiColors.Lavender,
+                            "含裝置資訊與錯誤訊息，不含檔案名稱、帳號權杖與檔案內容", tint = UiColors.Lavender,
                             onClick = onCopyLog)
                         CardDivider()
                         SettingsRow(Icons.Default.DeleteSweep, "清除除錯紀錄",

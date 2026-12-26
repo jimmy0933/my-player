@@ -155,7 +155,7 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
             val (raw, item) = pair
             val exists = CloudDrive.existsLocally(item, local)
             if (exists) AppLog.i(javaClass.simpleName,
-                "略過（${CloudDrive.restoreFolder(item)} 已有同名同大小）：${item.name}")
+                "略過（${AppLog.folder(CloudDrive.restoreFolder(item))} 已有同名同大小）：${AppLog.file(item.name)}")
             if (exists) skipped++ else {
                 try {
                     val token = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -200,7 +200,7 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
                         (e !is DriveHttpException || e.temporary || e.code == 401)) { temporary++; inARow++ }
                     // Deleted in the cloud meanwhile: trying again cannot help.
                     if (e is DriveHttpException && e.code == 404) QueueStore.remove(context, QUEUE, listOf(raw))
-                    AppLog.e(javaClass.simpleName, "${item.name} 失敗（${item.size} bytes, ${item.relativePath}）", e)
+                    AppLog.e(javaClass.simpleName, "${AppLog.file(item.name)} 失敗（${item.size} bytes, ${AppLog.folder(item.relativePath)}）", e)
                     lastError = "${item.name}：${e.message ?: e.javaClass.simpleName}"
                     continue
                 }

@@ -181,7 +181,7 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
         }
         attempted += keys
         total += items.size
-        AppLog.i(javaClass.simpleName, "本輪 ${items.size} 個：" + items.joinToString { it.name }.take(400))
+        AppLog.i(javaClass.simpleName, "本輪 ${items.size} 個：" + items.take(20).joinToString { AppLog.file(it.name) })
         for ((index, item) in items.withIndex()) {
             // Several network failures in a row: stop and let the system retry later.
             if (isStopped || inARow >= 3) break
@@ -206,7 +206,7 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
                                     break
                                 } catch (e: java.io.IOException) {
                                     if ((e is DriveHttpException && !e.temporary) || ++tries > 2 || isStopped) throw e
-                                    AppLog.w(javaClass.simpleName, "${item.name} 網路中斷，重新上傳（第 $tries 次）")
+                                    AppLog.w(javaClass.simpleName, "${AppLog.file(item.name)} 網路中斷，重新上傳（第 $tries 次）")
                                     Thread.sleep(3_000L * tries)
                                 }
                             }
@@ -235,7 +235,7 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
                     failed++
                     if (e is java.io.IOException &&
                         (e !is DriveHttpException || e.temporary || e.code == 401)) { temporary++; inARow++ }
-                    AppLog.e(javaClass.simpleName, "${item.name} 失敗（${item.size} bytes, ${item.relativePath}）", e)
+                    AppLog.e(javaClass.simpleName, "${AppLog.file(item.name)} 失敗（${item.size} bytes, ${AppLog.folder(item.relativePath)}）", e)
                     lastError = "${item.name}：${e.message ?: e.javaClass.simpleName}"
                     continue
                 }

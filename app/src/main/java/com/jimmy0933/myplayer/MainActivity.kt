@@ -213,7 +213,11 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     // Every user-facing result/error also goes into the copyable debug log.
     LaunchedEffect(notice) { AppLog.i("Notice", notice) }
     LaunchedEffect(operationErrors) {
-        if (operationErrors.isNotEmpty()) AppLog.w("Files", operationErrors.joinToString("\n"))
+        if (operationErrors.isNotEmpty()) {
+            // "name：reason": only the reasons; the masked names were logged when they failed.
+            AppLog.w("Files", "失敗 ${operationErrors.size} 個：" +
+                operationErrors.map { it.substringAfterLast('：') }.distinct().take(10).joinToString("；"))
+        }
     }
 
     LaunchedEffect(externalRequest?.requestId) {
@@ -434,6 +438,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 }
             }
             cloudFolders = cloudFolders + path
+            AppLog.folder(path)
             notice = "已建立雲端資料夾：$path"
         }
     }
@@ -475,12 +480,12 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                                 taken += name
                                 if (kind == "複製") usable -= item.size
                             } catch (e: Exception) {
-                                AppLog.e("Cloud", "雲端${kind}失敗：${item.name} → $target", e)
+                                AppLog.e("Cloud", "雲端${kind}失敗：${AppLog.file(item.name)} → ${AppLog.folder(target)}", e)
                                 errors += "${item.name}：${e.message ?: e.javaClass.simpleName}"
                             }
                         }
                     } catch (e: Exception) {
-                        AppLog.e("Cloud", "雲端${kind}：帳號 $account 無法使用 $target", e)
+                        AppLog.e("Cloud", "雲端${kind}：帳號 $account 無法使用 ${AppLog.folder(target)}", e)
                         files.forEach { errors += "${it.name}：${e.message ?: e.javaClass.simpleName}" }
                     }
                 }
@@ -683,6 +688,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         }
         withAccounts {
             selected = emptySet()
+            AppLog.folder(source); AppLog.folder(destination)
             notice = "${verb}雲端資料夾中：${source.substringAfterLast('/')}"
             val errors = mutableListOf<String>()
             withContext(Dispatchers.IO) {
@@ -695,7 +701,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                             CloudDrive.moveFolder(it, account, source, destination)
                         }
                     } catch (e: Exception) {
-                        AppLog.e("Cloud", "${verb}雲端資料夾 $source → $destination 失敗（$account）", e)
+                        AppLog.e("Cloud", "${verb}雲端資料夾 ${AppLog.folder(source)} → ${AppLog.folder(destination)} 失敗（$account）", e)
                         errors += "$account：${e.message ?: e.javaClass.simpleName}"
                     }
                 }
@@ -748,6 +754,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 notice = "空間不足，未複製：${full.first} 需要 ${readableSize(full.second)}（另保留 1 GB）"
                 return@withAccounts
             }
+            AppLog.folder(source); AppLog.folder(destination)
             notice = "複製雲端資料夾中：${source.substringAfterLast('/')}（${inside.size} 個檔案），完成前請不要關閉 App"
             withContext(Dispatchers.IO) {
                 var done = 0
@@ -758,7 +765,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                             cloudStatus = "複製資料夾中 $done/${maxOf(done, inside.size)}"
                         }
                     } catch (e: Exception) {
-                        AppLog.e("Cloud", "複製雲端資料夾 $source → $destination 失敗（$account）", e)
+                        AppLog.e("Cloud", "複製雲端資料夾 ${AppLog.folder(source)} → ${AppLog.folder(destination)} 失敗（$account）", e)
                         errors += "$account：${e.message ?: e.javaClass.simpleName}"
                     }
                 }
@@ -787,7 +794,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 failed.isEmpty() -> "已在本機建立空資料夾：$path"
                 else -> "無法在本機建立資料夾：${failed.first()}"
             }
-            if (failed.isNotEmpty()) AppLog.w("Files", "無法建立本機資料夾：${failed.joinToString()}")
+            if (failed.isNotEmpty()) AppLog.w("Files", "無法建立本機資料夾：${failed.joinToString { AppLog.folder(it) }}")
         }
     }
     val uploadLine = transferLine(backupInfo, "上傳")
@@ -879,7 +886,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 if (deleteQueue.isEmpty()) folderToTidy?.let { path ->
                     folderToTidy = null
                     val removed = withContext(Dispatchers.IO) { MediaOperations.removeEmptyDirs(path) }
-                    AppLog.i("Files", "刪除資料夾 $path：移除 $removed 個空資料夾")
+                    AppLog.i("Files", "刪除資料夾 ${AppLog.folder(path)}：移除 $removed 個空資料夾")
                 }
                 val failed = justRequested.size - confirmedDeleted.size
                 notice = "確認刪除 ${confirmedDeleted.size} 個${if (failed > 0) "，另 $failed 個未能確認刪除" else ""}"
@@ -987,7 +994,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                     if (!isActive) break
                     val complete = runCatching {
                         CloudImages.prefetch(context, item, seconds) { isActive && !CloudImages.playerBusy }
-                    }.onFailure { AppLog.w("Prefetch", "預先載入失敗：${item.name}：${it.message}") }
+                    }.onFailure { AppLog.w("Prefetch", "預先載入失敗：${AppLog.file(item.name)}：${it.message}") }
                         .getOrDefault(true)
                 } while (!complete)
             }
@@ -1403,7 +1410,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 TextButton(onClick = {
                     folderDeleteRequest = null
                     folderToTidy = path
-                    AppLog.i("Files", "刪除整個資料夾 $path：${items.size} 個，$bytes bytes")
+                    AppLog.i("Files", "刪除整個資料夾 ${AppLog.folder(path)}：${items.size} 個，$bytes bytes")
                     requestDelete(items)
                 }) { Text("刪除", color = Color(0xFFFFA4A9)) }
             },
@@ -1446,7 +1453,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                             }
                             if (trashFolder != null && errors.isEmpty()) runCatching {
                                 tokens.values.forEach { CloudDrive.trashFolder(it, trashFolder) }
-                            }.onFailure { AppLog.w("Cloud", "雲端資料夾 $trashFolder 移到垃圾桶失敗", it) }
+                            }.onFailure { AppLog.w("Cloud", "雲端資料夾 ${AppLog.folder(trashFolder)} 移到垃圾桶失敗", it) }
                         }
                         selected = emptySet()
                         notice = (if (items.isEmpty()) "已刪除空的雲端資料夾" else "已從雲端刪除 $removed 個") +
@@ -1490,6 +1497,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 TextButton(onClick = {
                     showRepairPrompt = null
                     scope.launch {
+                        AppLog.file(item.name)
                         notice = "正在重新封裝：${item.name}"
                         try {
                             MediaOperations.repairMp4(context, item)

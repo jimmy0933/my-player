@@ -88,7 +88,7 @@ object CloudThumbs {
         }
         // Once per file per app run, to keep the log readable.
         if (synchronized(failedOnce) { failedOnce.add("${fileId(media)}|$step") }) {
-            AppLog.w("Thumb", "$step 失敗：${media.name}（${media.mime}）：${error.message}")
+            AppLog.w("Thumb", "$step 失敗：${AppLog.file(media.name)}（${media.mime}）：${error.message}")
         }
     }
 

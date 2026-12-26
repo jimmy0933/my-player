@@ -96,7 +96,7 @@ fun ViewerScreen(
             addListener(object : Player.Listener {
                 var recoveries = 0
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                    AppLog.e("Player", "播放失敗：${media.name}（${media.mime}, " +
+                    AppLog.e("Player", "播放失敗：${AppLog.file(media.name)}（${media.mime}, " +
                         "${if (CloudDrive.isCloud(media)) "雲端" else media.uri.scheme}）" +
                         " code=${error.errorCodeName}", error)
                     // Network trouble while streaming a Drive video (codes 2000-2999):
@@ -115,7 +115,7 @@ fun ViewerScreen(
                         recoverJob = scope.launch {
                             delay((1_500L * recoveries).coerceAtMost(10_000L))
                             while (!isOnline(context)) delay(1_000L)
-                            AppLog.i("Player", "重新連線播放（第 $recoveries 次）：${media.name}")
+                            AppLog.i("Player", "重新連線播放（第 $recoveries 次）：${AppLog.file(media.name)}")
                             // Keeps playWhenReady: a video paused meanwhile stays paused.
                             if (player.playbackState == Player.STATE_IDLE) player.prepare()
                         }
@@ -751,7 +751,7 @@ private class StreamStats(private val media: LocalMedia) : Player.Listener {
 
     fun log() {
         val mbps = if (media.durationMs > 0) media.size * 8.0 / media.durationMs / 1000 else 0.0
-        AppLog.i("Player", "雲端播放統計 ${media.name}：%.1f Mbps，首畫面 %s，卡頓 %d 次共 %d ms，跳轉 %d 次平均 %d ms"
+        AppLog.i("Player", "雲端播放統計 ${AppLog.file(media.name)}：%.1f Mbps，首畫面 %s，卡頓 %d 次共 %d ms，跳轉 %d 次平均 %d ms"
             .format(mbps, if (firstPicture >= 0) "$firstPicture ms"
                 else "未出現（等了 ${android.os.SystemClock.elapsedRealtime() - opened} ms）", stalls, stallMs, seeks, if (seeks > 0) seekMs / seeks else 0L))
     }

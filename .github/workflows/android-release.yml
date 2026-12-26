@@ -225,7 +225,14 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · fewer long waits before a cloud video starts
+          # My Player v$VERSION · no file names in the debug log, and a log viewer
+
+          - The debug log shows a code instead of file and folder names; the same
+            file always has the same code. The old log with names is deleted once.
+          - Settings has 查看除錯紀錄: read the log in the app, newest first,
+            with filters for problems and playback.
+
+          ## v1.1.67 · fewer long waits before a cloud video starts
 
           - A failed name lookup uses the last known address, and connections left
             over from another network are dropped instead of waited for.
