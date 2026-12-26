@@ -225,7 +225,13 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · review: quicker first video, backup start and lists
+          # My Player v$VERSION · much smaller APK
+
+          - Library code and resources the app does not use are left out of the APK.
+            No features change. If something stops working after this update, tell
+            the developer: the next version can be installed over this one.
+
+          ## v1.1.70 · review: quicker first video, backup start and lists
 
           - The connection to Google and the video cache are opened when the cloud
             tab is shown, so the first video starts sooner.

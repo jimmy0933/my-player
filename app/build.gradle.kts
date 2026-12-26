@@ -12,8 +12,8 @@ android {
         applicationId = "com.jimmy0933.myplayer"
         minSdk = 30
         targetSdk = 35
-        versionCode = 11070
-        versionName = "1.1.70"
+        versionCode = 11071
+        versionName = "1.1.71"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     compileOptions {
@@ -36,7 +36,10 @@ android {
     }
     buildTypes {
         getByName("release") {
-            isMinifyEnabled = false
+            // Removes unused library code (mostly icons); see proguard-rules.pro.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (!System.getenv("MYPLAYER_KEYSTORE_PATH").isNullOrBlank()) {
                 signingConfig = signingConfigs.getByName("actions")
             }
