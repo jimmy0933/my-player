@@ -162,6 +162,20 @@ class BackupStateTest {
     }
 
     @Test
+    fun favoritesWithoutTheirFileWaitForIt() {
+        val (keys, waiting) = savedSettings.matchFavorites(emptyList())
+        assertTrue(keys.single().startsWith("https://"))
+        org.junit.Assert.assertEquals(listOf("a.mp4"), waiting.map { it.name })
+        // The file comes back under another number.
+        val back = SavedSettings(favorites = waiting).matchFavorites(
+            listOf(SavedSettings.LocalFile("content://media/9", "Movies", "a.mp4", 10)))
+        org.junit.Assert.assertEquals(setOf("content://media/9") to emptyList<SavedFavorite>(), back)
+        // Nothing to recognize it by: not kept forever.
+        assertTrue(SavedSettings(favorites = listOf(SavedFavorite("content://media/3")))
+            .matchFavorites(emptyList()).second.isEmpty())
+    }
+
+    @Test
     fun mainAccountNeverReplacesAnotherPhonesSettings() {
         assertTrue(MainAccount.mayReplace(null, null, "mine"))
         assertTrue(MainAccount.mayReplace("old", "old", "mine"))

@@ -55,16 +55,23 @@ internal data class SavedSettings(
      * differently, so a number only counts when name and size agree; otherwise the
      * same folder, name and size, then a single file with that name and size.
      */
-    fun favoriteKeys(gallery: List<LocalFile>): Set<String> {
+    fun favoriteKeys(gallery: List<LocalFile>): Set<String> = matchFavorites(gallery).first
+
+    /** [favoriteKeys], and the favourites whose file is not on this phone (yet). */
+    fun matchFavorites(gallery: List<LocalFile>): Pair<Set<String>, List<SavedFavorite>> {
         val byKey = gallery.associateBy { it.key }
         val byContent = gallery.groupBy { it.name to it.size }
-        return favorites.mapNotNull { saved ->
+        val waiting = mutableListOf<SavedFavorite>()
+        val keys = favorites.mapNotNull { saved ->
             if (saved.cloud) return@mapNotNull saved.key
             val same = byContent[saved.name to saved.size].orEmpty()
             (byKey[saved.key]?.takeIf { it in same }
                 ?: same.firstOrNull { it.folder == saved.folder }
                 ?: same.singleOrNull())?.key
+                // Without a name it could never be recognized.
+                .also { if (it == null && saved.name.isNotEmpty()) waiting += saved }
         }.toSet()
+        return keys to waiting
     }
 
     data class LocalFile(val key: String, val folder: String, val name: String, val size: Long)
@@ -103,6 +110,25 @@ internal data class SavedSettings(
 
         /** File accounts first, in their order; accounts only this phone has follow. */
         fun mergeAccounts(saved: List<String>, current: List<String>) = (saved + current).distinct()
+    }
+}
+
+/**
+ * Restored favourites whose file is not on this phone. They stay in every saved copy
+ * of the settings and become favourites again once the file is back.
+ */
+internal object WaitingFavorites {
+    private fun file(context: Context) = File(context.filesDir, "waiting-favorites.json")
+
+    @Synchronized
+    fun read(context: Context): List<SavedFavorite> = file(context).takeIf { it.isFile }?.let {
+        runCatching { SavedSettings.parse(it.readText()).favorites }.getOrNull()
+    }.orEmpty()
+
+    @Synchronized
+    fun write(context: Context, list: List<SavedFavorite>) {
+        if (list.isEmpty()) file(context).delete()
+        else file(context).writeText(SavedSettings(favorites = list.distinct()).toJson())
     }
 }
 
@@ -154,7 +180,7 @@ internal object SettingsFile {
             favorites = prefs.getStringSet("favorites", emptySet()).orEmpty().map { key ->
                 local[key]?.let { SavedFavorite(key, FolderNavigation.normalize(it.relativePath), it.name, it.size) }
                     ?: earlier[key] ?: SavedFavorite(key)
-            },
+            } + WaitingFavorites.read(context),
             favoriteFolders = prefs.getStringSet("favorite_folders", emptySet()).orEmpty().toSet(),
             progressSize = prefs.getFloat("progress_size", 1f),
             progressOpacity = prefs.getFloat("progress_opacity", .72f),

@@ -435,7 +435,12 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     fun withAccounts(action: suspend () -> Unit) {
         if (CloudDrive.accounts(context).isEmpty()) addCloudAccount(action) else withCloud(action)
     }
+    var connectRequest by remember { mutableIntStateOf(0) }
+    // Set after the user chose to connect accounts later: the next read does not ask again.
+    var quietLoad by remember { mutableStateOf(false) }
     fun loadCloud() {
+        val ask = !quietLoad
+        quietLoad = false
         cloudLoading = true
         cloudStatus = "正在讀取 Google 雲端…"
         withAccounts {
@@ -455,8 +460,10 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 if (listing.needAuth.isNotEmpty()) " · ${listing.needAuth.size} 個需重新連結" else ""
             cloudLoading = false
             if (listing.errors.isNotEmpty()) notice = "部分帳號讀取失敗：${listing.errors.first()}"
-            // Ask to reconnect the first expired account; the list reloads afterwards.
-            listing.needAuth.firstOrNull()?.let { throw it }
+            // Ask to reconnect; the list reloads afterwards. Several accounts are
+            // connected in one go, instead of reading all of them again after each.
+            if (ask && listing.needAuth.size > 1) connectRequest++
+            else if (ask) listing.needAuth.firstOrNull()?.let { throw it }
         }
     }
     // ---- Settings file: survives removing the app, see SettingsFile. ----
@@ -587,7 +594,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                         throw e
                     } catch (e: Exception) {
                         AppLog.w("Cloud", "帳號 $email 無法連結", e)
-                        failed += email to "連結失敗，可能還沒登入這支手機"
+                        failed += email to if (isOnline(context)) "連結失敗，可能還沒登入這支手機"
+                            else "沒有網路連線"
                     }
                 }
             } finally {
@@ -604,6 +612,22 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             // With accounts missing, the list is read after the user has dealt with them.
             if (failed.isEmpty()) { if (browserMode == "雲端") loadCloud() else browserMode = "雲端" }
         }
+    }
+    LaunchedEffect(connectRequest) { if (connectRequest > 0) connectAccounts() }
+    // Restored favourites whose files have come back, e.g. downloaded from the cloud.
+    LaunchedEffect(gallery) {
+        val items = gallery
+        if (items.isEmpty()) return@LaunchedEffect
+        val (keys, rest) = withContext(Dispatchers.IO) {
+            val waiting = WaitingFavorites.read(context)
+            if (waiting.isEmpty()) null else SavedSettings(favorites = waiting).matchFavorites(
+                items.map { SavedSettings.LocalFile(it.key,
+                    FolderNavigation.normalize(it.relativePath), it.name, it.size) })
+        } ?: return@LaunchedEffect
+        if (keys.isEmpty()) return@LaunchedEffect
+        persistFavorites(favorites + keys)
+        withContext(Dispatchers.IO) { WaitingFavorites.write(context, rest) }
+        AppLog.i("Settings", "找回 ${keys.size} 個收藏，還有 ${rest.size} 個等檔案回來")
     }
     // A fresh install that can see an earlier settings file offers to restore it.
     LaunchedEffect(loading, resumed) {
@@ -683,8 +707,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             // Favourites are matched against this phone's files, so those must be read first.
             snapshotFlow { loading }.first { !it }
             val items = gallery
-            val keys = withContext(Dispatchers.Default) {
-                saved.favoriteKeys(items.map { SavedSettings.LocalFile(
+            val (keys, absent) = withContext(Dispatchers.Default) {
+                saved.matchFavorites(items.map { SavedSettings.LocalFile(
                     it.key, FolderNavigation.normalize(it.relativePath), it.name, it.size) })
             }
             CloudDrive.setAccounts(context,
@@ -697,6 +721,10 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 MainAccount.set(context, saved.mainAccount, null)
             cloudAccountCount = CloudDrive.accounts(context).size
             accountsVersion++
+            // Before anything is saved again, so these are never missing from a copy.
+            withContext(Dispatchers.IO) {
+                WaitingFavorites.write(context, WaitingFavorites.read(context) + absent)
+            }
             persistFavorites(favorites + keys)
             persistFavoriteFolders(favoriteFolders + saved.favoriteFolders)
             progressSize = PlayerMath.progressScale(saved.progressSize)
@@ -716,10 +744,10 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             // The settings screen still shows the values from before.
             showSettings = false
             showCloudAccounts = false
-            val missing = saved.favorites.size - keys.size
+            val missing = absent.size
             AppLog.i("Settings", "已匯入設定：${saved.accounts.size} 個帳號，收藏 ${keys.size} 個，找不到 $missing 個")
             tell("已匯入設定：${saved.accounts.size} 個帳號" +
-                if (missing > 0) "，$missing 個收藏的檔案不在這支手機" else "")
+                if (missing > 0) "，$missing 個收藏會在檔案回到手機後恢復" else "")
             // From here the file follows this phone; the imported one stays beside it.
             if (offer.cloud == null && MediaOperations.hasAllFilesAccess()) runCatching {
                 withContext(Dispatchers.IO) { SettingsFile.save(SettingsFile.collect(context, items), keepOld = true) }
@@ -1942,7 +1970,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     connecting?.let { text ->
         AlertDialog(
             onDismissRequest = { },
-            title = { Text("還原備份帳號") },
+            title = { Text("連結備份帳號") },
             text = {
                 Column {
                     Text("$text\n出現 Google 畫面時請按「允許」。")
@@ -1957,6 +1985,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     if (notConnected.isNotEmpty()) {
         fun leave() {
             notConnected = emptyList()
+            quietLoad = true
             if (browserMode == "雲端") loadCloud() else browserMode = "雲端"
         }
         AlertDialog(

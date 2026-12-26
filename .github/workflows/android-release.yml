@@ -225,7 +225,14 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · bring back all accounts from the main account
+          # My Player v$VERSION · review: restored favourites are kept
+
+          - Restored favourites whose file is not on the phone yet are no longer lost, on the
+            phone or in the main account: they return when the file is back.
+          - Several accounts that need reconnecting are handled in one go, without reading every
+            account again after each; choosing 稍後 no longer asks again at once.
+
+          ## v1.1.76 · bring back all accounts from the main account
 
           - On a new install the cloud tab offers 匯入主帳號: choose the main account and the list
             of backup accounts, favourites and settings comes back.
