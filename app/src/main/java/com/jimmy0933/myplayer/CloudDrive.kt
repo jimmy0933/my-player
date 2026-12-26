@@ -916,6 +916,7 @@ object CloudDrive {
                             output.write(buffer, 0, read)
                             received += read
                             onProgress(received, total)
+                            CloudImages.yieldToPlayer(1_000)
                         }
                     }
                 } finally {
@@ -988,7 +989,9 @@ object CloudDrive {
         // Unknown size: an open-ended range would download the whole video.
         if (!isCloud(media) || !media.isVideo || media.size <= 0) return
         val source = cacheFactory(context, media, CloudImages.http).createDataSource()
-        val head = 4L * 1024 * 1024
+        val metered = context.getSystemService(android.net.ConnectivityManager::class.java)
+            ?.isActiveNetworkMetered != false
+        val head = (if (metered) 4L else 10L) * 1024 * 1024
         val tail = 1L * 1024 * 1024
         val ranges = buildList {
             add(0L to minOf(head, media.size))
@@ -1000,6 +1003,18 @@ object CloudDrive {
             androidx.media3.datasource.cache.CacheWriter(source, spec, null, null).cache()
         }
     }
+
+    /**
+     * Two connections used in turn: the video being swiped away still holds one while
+     * the next video starts on the other, which is usually still open from before.
+     */
+    private val playerClients by lazy {
+        List(2) {
+            CloudImages.http.newBuilder()
+                .connectionPool(okhttp3.ConnectionPool(1, 3, TimeUnit.MINUTES)).build()
+        }
+    }
+    private val nextClient = java.util.concurrent.atomic.AtomicInteger()
 
     /** Retries up to 8 times; a token Google rejected is replaced before the retry. */
     @OptIn(UnstableApi::class)
@@ -1029,16 +1044,15 @@ object CloudDrive {
     @OptIn(UnstableApi::class)
     fun newPlayer(context: Context, media: LocalMedia): ExoPlayer {
         if (!isCloud(media)) return ExoPlayer.Builder(context).build()
-        // Its own connection: requests sharing one also share its receive window,
+        // Not the shared client: requests sharing one connection also share its receive window,
         // so a paused video with a full buffer would hold up everything else.
-        val cached = cacheFactory(context, media, CloudImages.http.newBuilder()
-            .connectionPool(okhttp3.ConnectionPool(1, 1, TimeUnit.MINUTES)).build())
+        val cached = cacheFactory(context, media, playerClients[nextClient.getAndIncrement() and 1])
         val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ 30_000,
                 /* maxBufferMs = */ 120_000,
-                /* bufferForPlaybackMs = */ 1_500,
-                /* bufferForPlaybackAfterRebufferMs = */ 4_000)
+                /* bufferForPlaybackMs = */ 700,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_000)
             // High-bitrate 4K would need hundreds of MB for 30 s: memory comes first.
             .setTargetBufferBytes(PlayerMath.streamBufferBytes(Runtime.getRuntime().maxMemory()))
             .setPrioritizeTimeOverSizeThresholds(false)

@@ -157,6 +157,7 @@ object CloudThumbs {
             blocks[index]?.let { return it }
             // Safety cap: never pull more than ~24 MB for one thumbnail.
             if (fetched > 24L * 1024 * 1024) throw IOException("讀取過多，放棄取幀")
+            CloudImages.yieldToPlayer(15_000)
             val start = index * block
             val end = start + block - 1
             val data = try {

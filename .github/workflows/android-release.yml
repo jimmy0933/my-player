@@ -225,7 +225,16 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · no more black thumbnails
+          # My Player v$VERSION · cloud videos start and recover faster
+
+          - Cloud videos start after 0.7 s of buffer (was 1.5 s) and go on after
+            a stall with 2 s (was 4 s); the next video reuses an open connection.
+          - Playing no longer redraws the whole player several times a second.
+          - Background downloads and thumbnails wait while a video is filling
+            its buffer.
+          - The debug log records start time, stalls and seek waits.
+
+          ## v1.1.65 · no more black thumbnails
 
           - A video that starts with a black screen gets its thumbnail from
             further inside, on the phone and in the cloud. Black thumbnails

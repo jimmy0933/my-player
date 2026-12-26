@@ -87,10 +87,12 @@ fun ViewerScreen(
     DisposableEffect(player, media.key) {
         // Pending reconnect after a network error; cancelled with the player.
         var recoverJob: Job? = null
+        val stats = if (CloudDrive.isCloud(media)) StreamStats(media) else null
         player?.apply {
             setMediaItem(MediaItem.fromUri(media.uri))
             val positionToResume = PlayerMath.resumePosition(resumePositionMs, media.durationMs)
             if (positionToResume > 0L) seekTo(positionToResume)
+            stats?.let { addListener(it) }
             addListener(object : Player.Listener {
                 var recoveries = 0
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
@@ -131,6 +133,7 @@ fun ViewerScreen(
         }
         onDispose {
             recoverJob?.cancel()
+            stats?.log()
             if (player != null && player.playbackState != Player.STATE_IDLE) {
                 val durationMs = player.duration.takeIf { it > 0L } ?: media.durationMs
                 val savedPosition = if (player.playbackState == Player.STATE_ENDED) 0L
@@ -185,6 +188,7 @@ fun ViewerScreen(
     var playing by remember(media.key) { mutableStateOf(media.isVideo) }
     var bufferedMs by remember(media.key) { mutableLongStateOf(0L) }
     var buffering by remember(media.key) { mutableStateOf(false) }
+    var knownDuration by remember(media.key) { mutableLongStateOf(0L) }
     var controlsVisible by remember(media.key) { mutableStateOf(true) }
     var switchHint by remember { mutableStateOf<Int?>(null) }
     var previewMenuOpen by remember(media.key) { mutableStateOf(false) }
@@ -234,6 +238,7 @@ fun ViewerScreen(
             // While dragging, the bar follows the finger, not the last seek.
             if (!scrubbing) currentMs = player.currentPosition.coerceAtLeast(0L)
             playing = player.isPlaying
+            player.duration.takeIf { it > 0L }?.let { knownDuration = it }
             if (playing && !hasReportedPlayback) {
                 hasReportedPlayback = true
                 onVideoStarted()
@@ -267,17 +272,18 @@ fun ViewerScreen(
             switchHint = null
         }
     }
-    val duration = (player?.duration?.takeIf { it > 0L } ?: media.durationMs).coerceAtLeast(0L)
-    val fraction = if (duration > 0L) (currentMs.toFloat() / duration).coerceIn(0f, 1f) else 0f
+    // currentMs and bufferedMs change several times a second. Read them only inside
+    // TimeLabels and ProgressLine: read here, they would redraw the whole viewer.
+    val duration = (knownDuration.takeIf { it > 0L } ?: media.durationMs).coerceAtLeast(0L)
     // Every seek on a Drive video opens a new network request. While dragging,
-    // seek at most every 300 ms and always finish on the last position.
+    // seek at most every 150 ms and always finish on the last position.
     val isCloudVideo = remember(media.key) { CloudDrive.isCloud(media) }
     var trailingSeek by remember(media.key) { mutableStateOf<Job?>(null) }
     var lastSeekAt by remember(media.key) { mutableLongStateOf(0L) }
     /**
      * [final] = the finger was lifted: seek exactly to [target]. While dragging a
      * cloud video, seeks go to the nearest keyframe (little data, fast preview)
-     * and at most every 300 ms; the exact seek at the end lands where you let go.
+     * and at most every 150 ms; the exact seek at the end lands where you let go.
      */
     fun seekVideo(target: Long, final: Boolean = false) {
         currentMs = target
@@ -294,12 +300,12 @@ fun ViewerScreen(
         scrubbing = true
         engine.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
         val now = android.os.SystemClock.uptimeMillis()
-        if (now - lastSeekAt >= 300L) {
+        if (now - lastSeekAt >= 150L) {
             lastSeekAt = now
             engine.seekTo(target)
         } else {
             trailingSeek = scope.launch {
-                delay(300L)
+                delay(150L)
                 lastSeekAt = android.os.SystemClock.uptimeMillis()
                 engine.seekTo(target)
             }
@@ -583,16 +589,7 @@ fun ViewerScreen(
                 // Time labels occupy their own row so the timeline fills the
                 // entire available screen width, independent of their lengths.
                 if (controlsVisible) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(PlayerMath.durationLabel(currentMs), color = Color.White,
-                            style = MaterialTheme.typography.labelSmall)
-                        Text(PlayerMath.durationLabel(duration), color = Color.White,
-                            style = MaterialTheme.typography.labelSmall)
-                    }
+                    TimeLabels({ currentMs }, duration)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (showPlayPauseButton) {
@@ -611,11 +608,10 @@ fun ViewerScreen(
                             )
                         }
                     }
-                    Timeline(
-                        fraction, seekToFraction, progressScale,
+                    ProgressLine(
+                        { currentMs }, { bufferedMs }, duration,
+                        seekToFraction, finishSeek, progressScale,
                         progressOpacity, controlsVisible,
-                        onChangeFinished = finishSeek,
-                        buffered = if (duration > 0L) bufferedMs.toFloat() / duration else 0f,
                         touchHeight = if (isLandscape) 80.dp else 104.dp,
                         modifier = Modifier.weight(1f)
                     )
@@ -683,6 +679,81 @@ internal fun Timeline(
             }
         }
     )
+}
+
+@Composable
+private fun TimeLabels(current: () -> Long, duration: Long) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(PlayerMath.durationLabel(current()), color = Color.White,
+            style = MaterialTheme.typography.labelSmall)
+        Text(PlayerMath.durationLabel(duration), color = Color.White,
+            style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+@Composable
+private fun ProgressLine(
+    current: () -> Long, bufferedTo: () -> Long, duration: Long,
+    onSeek: (Float) -> Unit, onSeekFinished: () -> Unit,
+    size: Float, opacity: Float, controlsVisible: Boolean,
+    touchHeight: Dp, modifier: Modifier
+) {
+    val length = duration.coerceAtLeast(1L).toFloat()
+    Timeline(
+        (current() / length).coerceIn(0f, 1f), onSeek, size, opacity, controlsVisible,
+        onChangeFinished = onSeekFinished,
+        buffered = (bufferedTo() / length).coerceIn(0f, 1f),
+        touchHeight = touchHeight, modifier = modifier
+    )
+}
+
+/**
+ * Measures how smoothly a cloud video played and writes one line to the debug log:
+ * time to the first picture, stalls and waits after seeking.
+ */
+private class StreamStats(private val media: LocalMedia) : Player.Listener {
+    private val opened = android.os.SystemClock.elapsedRealtime()
+    private var firstPicture = -1L
+    private var waitingSince = -1L
+    private var afterSeek = false
+    private var stalls = 0
+    private var stallMs = 0L
+    private var seeks = 0
+    private var seekMs = 0L
+
+    override fun onRenderedFirstFrame() {
+        if (firstPicture < 0) firstPicture = android.os.SystemClock.elapsedRealtime() - opened
+    }
+
+    override fun onPositionDiscontinuity(
+        oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int
+    ) {
+        if (reason == Player.DISCONTINUITY_REASON_SEEK) afterSeek = true
+    }
+
+    override fun onPlaybackStateChanged(playbackState: Int) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (playbackState == Player.STATE_BUFFERING) {
+            if (firstPicture >= 0 && waitingSince < 0) waitingSince = now
+        } else {
+            if (playbackState == Player.STATE_READY && waitingSince >= 0) {
+                if (afterSeek) { seeks++; seekMs += now - waitingSince }
+                else { stalls++; stallMs += now - waitingSince }
+            }
+            waitingSince = -1L
+            afterSeek = false
+        }
+    }
+
+    fun log() {
+        val mbps = if (media.durationMs > 0) media.size * 8.0 / media.durationMs / 1000 else 0.0
+        AppLog.i("Player", "雲端播放統計 ${media.name}：%.1f Mbps，首畫面 %d ms，卡頓 %d 次共 %d ms，跳轉 %d 次平均 %d ms"
+            .format(mbps, firstPicture, stalls, stallMs, seeks, if (seeks > 0) seekMs / seeks else 0L))
+    }
 }
 
 private fun isOnline(context: android.content.Context): Boolean {
