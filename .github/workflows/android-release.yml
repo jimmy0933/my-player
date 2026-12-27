@@ -225,7 +225,14 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · move to Samsung's Secure Folder
+          # My Player v$VERSION · long backups survive an expired Google sign-in
+
+          - Starting or continuing an upload, and deleting cloud files, renew an expired
+            Google token by themselves instead of failing.
+          - The list of duplicate videos stays where it was after playing one of them.
+          - A network that is gone a little longer no longer ends an upload at the first retry.
+
+          ## v1.1.81 · move to Samsung's Secure Folder
 
           - Selected photos and videos, or the one being viewed, can be handed to the Secure
             Folder from the menu; originals left behind can be deleted afterwards.

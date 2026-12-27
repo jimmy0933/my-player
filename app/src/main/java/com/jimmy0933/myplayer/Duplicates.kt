@@ -156,6 +156,8 @@ class DuplicateCheck(val cloud: Boolean) {
     var progress by mutableFloatStateOf(-1f)
     var step by mutableStateOf("正在尋找重複影片…")
     var error by mutableStateOf<String?>(null)
+    /** Here, not in the window: it is gone while one of its videos plays. */
+    val scroll = androidx.compose.foundation.lazy.LazyListState()
     /** What the cloud check read, for the cloud tab. */
     @Volatile var listing: CloudDrive.Listing? = null
     val running: Boolean get() = found == null && error == null
@@ -235,7 +237,7 @@ internal fun DuplicatesDialog(
                             "疑似的請先點縮圖播放確認。每組至少會保留一個。",
                             color = UiColors.Subtle, fontSize = 13.sp,
                             modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
-                        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 12.dp)) {
+                        LazyColumn(Modifier.weight(1f), state = check.scroll, contentPadding = PaddingValues(bottom = 12.dp)) {
                             items(groups, key = { it.items.first().key }) { group ->
                                 Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp)
                                     .clip(RoundedCornerShape(16.dp)).background(SettingsColors.Card)

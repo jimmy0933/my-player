@@ -1,5 +1,6 @@
 package com.jimmy0933.myplayer
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -240,5 +241,41 @@ class BackupStateTest {
         assertTrue(!SecureFolder.isSecureFolder("com.google.android.gm", "x.Y", "Gmail"))
         assertTrue(SecureFolder.isSecureUser(150))
         assertTrue(!SecureFolder.isSecureUser(0) && !SecureFolder.isSecureUser(95))
+    }
+
+    @Test fun renewsARejectedTokenOnce() {
+        val tokens = ArrayDeque(listOf("old", "new", "never"))
+        val forgotten = mutableListOf<String>()
+        val used = CloudDrive.renewing({ tokens.removeFirst() }, { forgotten += it }) {
+            if (it == "old") throw DriveHttpException(401, null, "expired") else it
+        }
+        assertEquals("new", used)
+        assertEquals(listOf("old"), forgotten)
+        val refused = runCatching {
+            CloudDrive.renewing({ "x" }, {}) { throw DriveHttpException(403, null, "no") }
+        }.exceptionOrNull()
+        assertEquals(403, (refused as DriveHttpException).code)
+    }
+
+    @Test fun uploadWaitsUntilTheNetworkIsBack() {
+        var asked = 0
+        val (offset, count) = CloudDrive.recoverUpload(java.net.SocketException("gone"), 0, {}, { _, _ -> }) {
+            if (++asked < 3) throw java.net.UnknownHostException("still gone") else 42L
+        }
+        assertEquals(42L, offset)
+        assertEquals(3, count)
+        // Five in a row at most; a refusal or the user's cancel ends it at once.
+        asked = 0
+        assertTrue(runCatching { CloudDrive.recoverUpload(java.net.SocketException("gone"), 0, {}, { _, _ -> }) {
+            asked++; throw java.net.UnknownHostException("gone") } }.isFailure)
+        assertEquals(5, asked)
+        asked = 0
+        listOf(DriveHttpException(404, null, "x"), java.io.InterruptedIOException("已取消")).forEach { e ->
+            assertTrue(runCatching { CloudDrive.recoverUpload(e, 0, {}, { _, _ -> }) { asked++; 0L } }.isFailure)
+        }
+        assertEquals(0, asked)
+        var renewed = 0
+        CloudDrive.recoverUpload(DriveHttpException(401, null, "x"), 0, { renewed++ }, { _, _ -> }) { 0L }
+        assertEquals(1, renewed)
     }
 }

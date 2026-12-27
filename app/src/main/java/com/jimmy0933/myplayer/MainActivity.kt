@@ -1951,7 +1951,11 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                                     throw java.io.IOException("無法確認資料夾是空的，未刪除，請重新整理後再試")
                             }
                             items.forEach { item ->
-                                runCatching { CloudDrive.trash(CloudDrive.tokenFor(context, item), item) }
+                                runCatching {
+                                    CloudDrive.authed(context, item.cloudAccount ?: CloudDrive.accounts(context).first()) {
+                                        CloudDrive.trash(it, item)
+                                    }
+                                }
                                     .onSuccess { removed++ }
                                     .onFailure { errors += "${item.name}：${it.message}" }
                             }
@@ -1963,7 +1967,9 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                                 folderKept = now.unread.isNotEmpty() || now.items.any {
                                     it.key !in gone && FolderNavigation.isInside(it.relativePath, trashFolder)
                                 }
-                                if (!folderKept) tokens.values.forEach { CloudDrive.trashFolder(it, trashFolder) }
+                                if (!folderKept) tokens.keys.forEach { account ->
+                                    CloudDrive.authed(context, account) { CloudDrive.trashFolder(it, trashFolder) }
+                                }
                             }.onFailure { AppLog.w("Cloud", "雲端資料夾 ${AppLog.folder(trashFolder)} 移到垃圾桶失敗", it) }
                         }
                         selected = emptySet()

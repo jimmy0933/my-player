@@ -233,8 +233,9 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
                             var tries = 0
                             while (true) {
                                 try {
-                                    val target = CloudDrive.ensurePath(CloudDrive.tokenBlocking(context, slot.email),
-                                        slot.root, item.relativePath, slot.folders)
+                                    val target = CloudDrive.authed(context, slot.email) { token ->
+                                        CloudDrive.ensurePath(token, slot.root, item.relativePath, slot.folders)
+                                    }
                                     uploadTo(context, item, slot, target, index, items.size)
                                     break
                                 } catch (e: java.io.IOException) {
@@ -310,7 +311,10 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
     private fun uploadTo(context: Context, item: LocalMedia, slot: Slot, target: String,
                          index: Int, count: Int) {
                     CloudDrive.upload(context, item, slot.email, target,
-                        tokenProvider = { CloudDrive.tokenBlocking(context, slot.email) }
+                        tokenProvider = {
+                            if (isStopped) throw java.io.InterruptedIOException("已取消")
+                            CloudDrive.tokenBlocking(context, slot.email)
+                        }
                     ) { sent, total ->
                         // Cancel (notification or in-app) stops mid-file, not after it.
                         if (isStopped) throw java.io.InterruptedIOException("已取消")

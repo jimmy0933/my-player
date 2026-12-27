@@ -161,6 +161,48 @@ object CloudDrive {
         block(tokenBlocking(context, account, forceRefresh = true))
     }
 
+    private fun replaceRejected(token: String) {
+        AppLog.w("CloudDrive", "上傳時權杖被拒絕（401），重新取得後再試一次")
+        forgetToken(token)
+    }
+
+    /** [authed] for callers that only have a way to get tokens: a rejected one is replaced once. */
+    internal fun <T> renewing(token: () -> String, forget: (String) -> Unit, block: (String) -> T): T {
+        val first = token()
+        return try {
+            block(first)
+        } catch (e: DriveHttpException) {
+            if (e.code != 401) throw e
+            forget(first)
+            block(token())
+        }
+    }
+
+    /**
+     * After a chunk failed with [error]: waits, then [ask]s Google how much it has, again
+     * and again while the network is still gone. Gives up after [UPLOAD_RETRIES] failures
+     * in a row, [failures] of them before this one. Returns Google's offset and the count.
+     */
+    internal fun recoverUpload(error: IOException, failures: Int, renew: () -> Unit,
+                               wait: (IOException, Int) -> Unit, ask: () -> Long): Pair<Long, Int> {
+        var cause = error
+        var count = failures
+        while (true) {
+            val expired = cause is DriveHttpException && cause.code == 401
+            if (cause is DriveHttpException && !expired && !cause.temporary) throw cause
+            if (cause is java.io.InterruptedIOException && cause.message == "已取消") throw cause
+            if (++count > UPLOAD_RETRIES) throw cause
+            // Long videos outlive tokens: the next request then asks for a new one.
+            if (expired) renew()
+            wait(cause, count)
+            try {
+                return ask() to count
+            } catch (e: IOException) {
+                cause = e
+            }
+        }
+    }
+
     /** Token for the account a backup lives in (old backups: the first account). */
     fun tokenFor(context: Context, media: LocalMedia): String =
         tokenBlocking(context, media.cloudAccount ?: accounts(context).firstOrNull()
@@ -671,7 +713,9 @@ object CloudDrive {
             ?.takeIf { it.account == account && it.folderId == folderId && it.size == total }
         val resumeAt = saved?.let {
             try {
-                uploadStatus(it.url, total, tokenProvider()) { done -> finished = done }
+                renewing(tokenProvider, ::replaceRejected) { token ->
+                    uploadStatus(it.url, total, token) { done -> finished = done }
+                }
             } catch (e: DriveHttpException) {
                 if (e.temporary || e.code == 401) throw e
                 null // Google no longer knows this session: start over.
@@ -679,8 +723,9 @@ object CloudDrive {
         }
         if (resumeAt != null && resumeAt > 0)
             AppLog.i("CloudDrive", "${AppLog.file(media.name)} 從 ${readableSize(resumeAt)} / ${readableSize(total)} 接續上傳")
-        val session = if (saved != null && resumeAt != null) saved.url else {
-        val start = open("$UPLOAD?uploadType=resumable&fields=id,md5Checksum", "POST", tokenProvider())
+        val session = if (saved != null && resumeAt != null) saved.url else
+        renewing(tokenProvider, ::replaceRejected) { token ->
+        val start = open("$UPLOAD?uploadType=resumable&fields=id,md5Checksum", "POST", token)
         try {
             start.doOutput = true
             start.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
@@ -691,8 +736,8 @@ object CloudDrive {
             start.getHeaderField("Location") ?: throw IOException("Google 沒有回傳上傳位址")
         } finally {
             start.disconnect()
-        }.also { UploadSessions.put(context, media.key, UploadSessions.Saved(it, account, folderId, total)) }
         }
+        }.also { UploadSessions.put(context, media.key, UploadSessions.Saved(it, account, folderId, total)) }
         // Send in chunks. A dropped connection or timeout does not fail the
         // file: ask Google how much it already has and resume from there.
         var sent = resumeAt ?: 0L
@@ -732,18 +777,21 @@ object CloudDrive {
                         put.disconnect()
                     }
                 } catch (e: IOException) {
-                    val expired = e is DriveHttpException && e.code == 401
-                    if (e is DriveHttpException && !expired && !e.temporary) {
-                        UploadSessions.remove(context, media.key)
-                        throw e
+                    val (offset, count) = try {
+                        recoverUpload(e, failures, renew = { forgetToken(usedToken) }, wait = { cause, n ->
+                            AppLog.w("CloudDrive", "${AppLog.file(media.name)} 上傳中斷（${cause.javaClass.simpleName}），第 $n 次重試")
+                            Thread.sleep(2_000L * n)
+                        }) {
+                            usedToken = tokenProvider()
+                            uploadStatus(session, total, usedToken) { done -> finished = done }
+                        }
+                    } catch (fatal: DriveHttpException) {
+                        // Google refused this upload for good: the next try starts over.
+                        if (fatal.code != 401 && !fatal.temporary) UploadSessions.remove(context, media.key)
+                        throw fatal
                     }
-                    if (++failures > UPLOAD_RETRIES) throw e
-                    // Token rejected mid-upload (long videos outlive tokens): forget
-                    // it so the next tokenProvider() call fetches a new one.
-                    if (expired) forgetToken(usedToken)
-                    AppLog.w("CloudDrive", "${AppLog.file(media.name)} 上傳中斷（${e.javaClass.simpleName}），第 $failures 次重試")
-                    Thread.sleep(2_000L * failures)
-                    uploadStatus(session, total, tokenProvider()) { done -> finished = done }
+                    failures = count
+                    offset
                 }
                 // Only failures in a row count; a long file may see many in total.
                 if (received > sent) failures = 0
