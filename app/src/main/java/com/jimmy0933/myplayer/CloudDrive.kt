@@ -1288,8 +1288,11 @@ object CloudDrive {
      * set per seek by the viewer (keyframe while dragging, exact on release).
      */
     @OptIn(UnstableApi::class)
-    fun newPlayer(context: Context, media: LocalMedia): ExoPlayer {
-        if (!isCloud(media)) return ExoPlayer.Builder(context).build()
+    fun newPlayer(context: Context, media: LocalMedia): ViewerPlayer {
+        if (!isCloud(media)) {
+            val load = StandbyLoadControl(androidx.media3.exoplayer.DefaultLoadControl())
+            return ViewerPlayer(ExoPlayer.Builder(context).setLoadControl(load).build(), load)
+        }
         // Not the shared client: requests sharing one connection also share its receive window,
         // so a paused video with a full buffer would hold up everything else.
         val cached = cacheFactory(context, media, playerClients[nextClient.getAndIncrement() and 1])
@@ -1303,14 +1306,15 @@ object CloudDrive {
             .setTargetBufferBytes(PlayerMath.streamBufferBytes(Runtime.getRuntime().maxMemory()))
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
-        return ExoPlayer.Builder(context)
+        val load = StandbyLoadControl(loadControl)
+        return ViewerPlayer(ExoPlayer.Builder(context)
             .setMediaSourceFactory(DefaultMediaSourceFactory(
                     if (storable(media)) androidx.media3.datasource.DataSource.Factory {
                         PartedSource(cached.createDataSource(), media.size)
                     } else cached)
                 // Retry a failed network read several times before reporting an error.
                 .setLoadErrorHandlingPolicy(StreamErrors))
-            .setLoadControl(loadControl)
-            .build()
+            .setLoadControl(load)
+            .build(), load)
     }
 }

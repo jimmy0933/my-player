@@ -14,16 +14,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -41,6 +38,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -1357,22 +1355,27 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     }
     // Warm the caches with the items a vertical swipe can reach next, after the
     // current one had a moment to start. Leaving or moving on cancels it.
+    var viewerDirection by remember { mutableIntStateOf(1) }
+    // Cloud videos whose start is on the phone: their player can be set up ahead.
+    val startStored = remember { mutableStateMapOf<String, Boolean>() }
     LaunchedEffect(viewerItems, viewerIndex) {
         val items = viewerItems ?: return@LaunchedEffect
-        val neighbors = listOf(viewerIndex + 1, viewerIndex - 1)
+        val metered = context.getSystemService(android.net.ConnectivityManager::class.java)
+            ?.isActiveNetworkMetered != false
+        val neighbors = PlayerMath.preloadOrder(viewerIndex, viewerDirection, metered)
             .mapNotNull { items.getOrNull(it) }.filter { CloudDrive.isCloud(it) }
         val current = items.getOrNull(viewerIndex)?.takeIf { CloudDrive.isCloud(it) && it.isVideo }
         if (neighbors.isEmpty() && current == null) return@LaunchedEffect
         val opened = android.os.SystemClock.elapsedRealtime()
-        delay(600)
+        delay(300)
         withContext(Dispatchers.IO) {
             // The video on screen gets the whole connection until it has a reserve.
             fun mayLoad() = isActive && CloudImages.appVisible && !CloudImages.playerBusy
             suspend fun waitForTurn() {
                 while (isActive && !mayLoad()) delay(if (CloudImages.appVisible) 200L else 2_000L)
             }
-            suspend fun loadNeighbors(seconds: Int) {
-                for (item in neighbors) {
+            suspend fun loadNeighbors(items: List<LocalMedia>, seconds: Int) {
+                for (item in items) {
                     do {
                         waitForTurn()
                         if (!isActive) return
@@ -1380,6 +1383,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                             .onFailure { AppLog.w("Prefetch", "預先載入失敗：${AppLog.file(item.name)}：${it.message}") }
                             .getOrDefault(true)
                     } while (!complete)
+                    startStored[item.key] = true
                 }
             }
             var storeFailures = 0
@@ -1396,10 +1400,10 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             neighbors.forEach { runCatching { CloudDrive.tokenFor(context, it) } }
             // First what the neighbours need to start at once. Then, if this video is
             // really being watched, the rest of it, and a longer piece of the others.
-            loadNeighbors(5)
+            loadNeighbors(neighbors, 5)
             delay((opened + 5_000L - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L))
             var stored = storeCurrent()
-            loadNeighbors(25)
+            loadNeighbors(neighbors.filter { kotlin.math.abs(items.indexOf(it) - viewerIndex) == 1 }, 25)
             while (isActive && !stored) {
                 delay(2_000)
                 stored = storeCurrent()
@@ -1408,42 +1412,61 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     }
     if (inViewer != null) {
         val viewing = viewerItems.orEmpty()
-        // Keep both frames during a vertical transition. Each outgoing view
-        // retains its own video surface until the slide finishes.
-        val mediaTransition = updateTransition(
-            targetState = viewerIndex,
-            label = "vertical-media-navigation"
-        )
-        mediaTransition.AnimatedContent(
-            modifier = Modifier.fillMaxSize().clipToBounds(),
-            contentKey = { index -> viewing.getOrNull(index)?.key ?: index },
-            transitionSpec = {
-                val direction = if (targetState > initialState) 1 else -1
-                slideInVertically(
-                    animationSpec = tween(360, easing = FastOutSlowInEasing),
-                    initialOffsetY = { height -> height * direction }
-                ) togetherWith slideOutVertically(
-                    animationSpec = tween(360, easing = FastOutSlowInEasing),
-                    targetOffsetY = { height -> -height * direction }
-                )
+        // The items lie above each other; the picture follows the finger. The previous and
+        // next one are already set up, so that they start as soon as they are swiped to.
+        val pager = rememberPagerState(initialPage = viewerIndex) { viewing.size }
+        val settling = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+        fun settle() {
+            settling[0]?.cancel()
+            settling[0] = scope.launch {
+                pager.animateScrollToPage(viewerIndex, animationSpec = tween(260, easing = LinearOutSlowInEasing))
             }
+        }
+        // Also after deleting an item, or when another video is opened from outside.
+        LaunchedEffect(viewerIndex, viewing.size) {
+            if (settling[0]?.isActive != true && (pager.currentPage != viewerIndex ||
+                    pager.currentPageOffsetFraction != 0f)) pager.scrollToPage(viewerIndex)
+        }
+        // Setting up a player takes the UI thread a moment: only while nothing moves.
+        var resting by remember { mutableStateOf(false) }
+        LaunchedEffect(pager) {
+            snapshotFlow { pager.currentPageOffsetFraction == 0f && pager.currentPage == viewerIndex }
+                .collectLatest { still ->
+                    if (still) delay(350)
+                    resting = still
+                }
+        }
+        var settledKey by remember { mutableStateOf<String?>(null) }
+        VerticalPager(
+            state = pager,
+            modifier = Modifier.fillMaxSize().clipToBounds(),
+            beyondViewportPageCount = 1,
+            userScrollEnabled = false, // the viewer tells seeking, zooming and changing apart
+            key = { index -> viewing.getOrNull(index)?.key ?: index }
         ) { index ->
             val displayed = viewing.getOrNull(index)
             if (displayed != null) {
                 ViewerScreen(
                     media = displayed,
+                    active = index == viewerIndex,
+                    mayPrepare = resting && settledKey == viewing.getOrNull(viewerIndex)?.key && (!CloudDrive.isCloud(displayed) || displayed.key in startStored),
                     onBack = { closeViewer() },
+                    onDrag = { pixels ->
+                        settling[0]?.cancel()
+                        pager.dispatchRawDelta(-pixels)
+                    },
+                    onDragEnd = { settle() },
+                    onSettled = { settledKey = displayed.key },
+                    // Works while the last change is still sliding: quick swipes add up.
                     onChange = { step ->
-                        if (mediaTransition.isRunning) {
-                            false
-                        } else {
-                            val next = (viewerIndex + step).coerceIn(0, viewing.lastIndex)
-                            if (next != viewerIndex) {
-                                viewerIndex = next
-                                prefs.edit().putString("pending_gallery_focus_key", viewing[next].key).apply()
-                                true
-                            } else false
-                        }
+                        val next = (viewerIndex + step).coerceIn(0, viewing.lastIndex)
+                        if (next != viewerIndex) {
+                            viewerDirection = step
+                            viewerIndex = next
+                            prefs.edit().putString("pending_gallery_focus_key", viewing[next].key).apply()
+                            settle()
+                            true
+                        } else false
                     },
                     onRepairMp4 = {
                         if (CloudDrive.isCloud(displayed)) notice = "雲端備份無法修復，請對本機原檔操作"

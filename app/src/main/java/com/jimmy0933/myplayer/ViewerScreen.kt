@@ -58,8 +58,18 @@ private val Muted = Color(0xFFC8D3E7)
 @Composable
 fun ViewerScreen(
     media: LocalMedia,
+    /** The one on screen; the others wait above and below it, ready to start. */
+    active: Boolean,
+    /** Nothing is sliding and the start of this video is stored: its player may be set up. */
+    mayPrepare: Boolean,
     onBack: () -> Unit,
     onChange: (Int) -> Boolean,
+    /** The finger moved vertically by this many pixels. */
+    onDrag: (Float) -> Unit,
+    /** The finger was lifted without changing the media. */
+    onDragEnd: () -> Unit,
+    /** This one has its picture (or is taking long): the neighbours may be set up now. */
+    onSettled: () -> Unit,
     onRepairMp4: () -> Unit,
     resumePositionMs: Long,
     onVideoStarted: () -> Unit,
@@ -78,24 +88,32 @@ fun ViewerScreen(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
-    val player = remember(media.key) {
-        // Drive backups stream with a Google token; local files play as before.
-        if (media.isVideo) CloudDrive.newPlayer(context, media) else null
-    }
+    // Drive backups stream with a Google token; local files play as before.
+    var prepared by remember(media.key) { mutableStateOf<ViewerPlayer?>(null) }
+    if (media.isVideo && prepared == null && (active || mayPrepare))
+        prepared = CloudDrive.newPlayer(context, media)
+    val player = prepared?.engine
+    // False until the video shows a picture: its thumbnail is there meanwhile.
+    var pictureShown by remember(media.key) { mutableStateOf(false) }
+    val stats = remember(media.key) { StreamStats(media) }
+    val nowActive by rememberUpdatedState(active)
     // Shown over a video while it cannot play; null = nothing wrong.
     var streamProblem by remember(media.key) { mutableStateOf<String?>(null) }
     DisposableEffect(player, media.key) {
         // Pending reconnect after a network error; cancelled with the player.
         var recoverJob: Job? = null
-        val stats = if (CloudDrive.isCloud(media)) StreamStats(media) else null
+        var closed = false
         player?.apply {
             setMediaItem(MediaItem.fromUri(media.uri))
             val positionToResume = PlayerMath.resumePosition(resumePositionMs, media.durationMs)
             if (positionToResume > 0L) seekTo(positionToResume)
-            stats?.let { addListener(it) }
+            addAnalyticsListener(stats)
             addListener(object : Player.Listener {
                 var recoveries = 0
+                override fun onRenderedFirstFrame() { pictureShown = true }
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                    // Not on screen: it is prepared again when it is.
+                    if (closed || !nowActive) return
                     AppLog.e("Player", "播放失敗：${AppLog.file(media.name)}（${media.mime}, " +
                         "${if (CloudDrive.isCloud(media)) "雲端" else media.uri.scheme}）" +
                         " code=${error.errorCodeName}", error)
@@ -132,25 +150,71 @@ fun ViewerScreen(
                     if (isPlaying) recoveries = 0
                 }
             })
+            prepared?.load?.standby = !nowActive
             prepare()
-            playWhenReady = true
+            playWhenReady = nowActive
         }
         onDispose {
+            closed = true
             recoverJob?.cancel()
-            stats?.log()
-            if (player != null && player.playbackState != Player.STATE_IDLE) {
+            if (nowActive) stats.log()
+            if (nowActive && player != null && player.playbackState != Player.STATE_IDLE) {
                 val durationMs = player.duration.takeIf { it > 0L } ?: media.durationMs
                 val savedPosition = if (player.playbackState == Player.STATE_ENDED) 0L
                     else player.currentPosition.coerceAtLeast(0L)
                 onPlaybackProgress(savedPosition, durationMs)
             }
-            player?.release()
+            // Releasing takes a moment on the UI thread: not while the next video slides in.
+            player?.pause()
+            if (player != null) android.os.Handler(android.os.Looper.getMainLooper())
+                .postDelayed({ player.release() }, 600)
         }
+    }
+    var zoom by remember(media.key) { mutableFloatStateOf(1f) }
+    var translation by remember(media.key) { mutableStateOf(Offset.Zero) }
+    var controlsVisible by remember(media.key) { mutableStateOf(active) }
+    var interaction by remember(media.key) { mutableIntStateOf(0) }
+    var wasActive by remember(media.key) { mutableStateOf(false) }
+    LaunchedEffect(player, active) {
+        if (active) {
+            wasActive = true
+            controlsVisible = true
+            interaction++
+            stats.begin(pictureShown)
+            if (player == null) return@LaunchedEffect
+            prepared?.load?.standby = false
+            if (player.playbackState == Player.STATE_IDLE) player.prepare()
+            player.play()
+        } else if (wasActive) {
+            wasActive = false
+            controlsVisible = false
+            if (player == null) return@LaunchedEffect
+            player.pause()
+            stats.log()
+            if (player.playbackState != Player.STATE_IDLE) onPlaybackProgress(
+                if (player.playbackState == Player.STATE_ENDED) 0L else player.currentPosition.coerceAtLeast(0L),
+                player.duration.takeIf { it > 0L } ?: media.durationMs)
+            // Once it slid away: give back its large buffer and wait like a neighbour.
+            delay(700)
+            zoom = 1f; translation = Offset.Zero
+            pictureShown = false
+            streamProblem = null
+            player.stop()
+            prepared?.load?.standby = true
+            if (CloudDrive.isCloud(media) || player.duration > 0 &&
+                player.currentPosition >= player.duration - 250) player.seekTo(0)
+            player.prepare()
+        }
+    }
+    LaunchedEffect(active, pictureShown) {
+        if (!active) return@LaunchedEffect
+        if (media.isVideo && !pictureShown) delay(5_000)
+        onSettled()
     }
     DisposableEffect(player, lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
-                if (player != null && player.playbackState != Player.STATE_IDLE) {
+                if (nowActive && player != null && player.playbackState != Player.STATE_IDLE) {
                     val durationMs = player.duration.takeIf { it > 0L } ?: media.durationMs
                     onPlaybackProgress(
                         if (player.playbackState == Player.STATE_ENDED) 0L else player.currentPosition,
@@ -163,7 +227,7 @@ fun ViewerScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    BackHandler { onBack() }
+    BackHandler(active) { onBack() }
     var showDetails by remember(media.key) { mutableStateOf(false) }
     if (showDetails) {
         val details by produceState(emptyList<Pair<String, String>>(), media.key) {
@@ -186,17 +250,13 @@ fun ViewerScreen(
             }
         )
     }
-    var zoom by remember(media.key) { mutableFloatStateOf(1f) }
-    var translation by remember(media.key) { mutableStateOf(Offset.Zero) }
     var currentMs by remember(media.key) { mutableLongStateOf(0L) }
     var playing by remember(media.key) { mutableStateOf(media.isVideo) }
     var bufferedMs by remember(media.key) { mutableLongStateOf(0L) }
     var buffering by remember(media.key) { mutableStateOf(false) }
     var knownDuration by remember(media.key) { mutableLongStateOf(0L) }
-    var controlsVisible by remember(media.key) { mutableStateOf(true) }
     var switchHint by remember { mutableStateOf<Int?>(null) }
     var previewMenuOpen by remember(media.key) { mutableStateOf(false) }
-    var interaction by remember(media.key) { mutableIntStateOf(0) }
     var lastTapTime by remember(media.key) { mutableLongStateOf(-1L) }
     var lastTapPoint by remember(media.key) { mutableStateOf(Offset.Zero) }
     var lastTapSide by remember(media.key) { mutableIntStateOf(0) }
@@ -219,12 +279,15 @@ fun ViewerScreen(
         }
     }
     DisposableEffect(media.key) {
-        onDispose { pendingTap?.cancel(); CloudImages.playerBusy = false }
+        onDispose { pendingTap?.cancel(); if (nowActive) CloudImages.playerBusy = false }
     }
     var hasReportedPlayback by remember(media.key) { mutableStateOf(false) }
     // True while the timeline is being dragged or the video swiped to seek.
     var scrubbing by remember(media.key) { mutableStateOf(false) }
-    LaunchedEffect(player, media.key) {
+    LaunchedEffect(player, media.key, active) {
+        if (!active) return@LaunchedEffect
+        // Also for a photo: nothing on screen is waiting for the network.
+        CloudImages.playerBusy = false
         var lastSavedPosition = -1L
         var bufferingPolls = 0
         val cloudVideo = CloudDrive.isCloud(media)
@@ -327,7 +390,7 @@ fun ViewerScreen(
     val playbackEngine = player
     Box(Modifier.fillMaxSize().background(Background), contentAlignment = Alignment.Center) {
         if (media.isVideo) {
-            AndroidView(
+            if (playbackEngine != null) AndroidView(
                 factory = { ctx ->
                     (LayoutInflater.from(ctx).inflate(R.layout.view_player, null, false) as PlayerView).apply {
                     useController = false
@@ -340,6 +403,10 @@ fun ViewerScreen(
                     translationX = translation.x; translationY = translation.y
                 }
             )
+            if (!pictureShown) VideoPoster(media, Modifier.fillMaxSize().graphicsLayer {
+                scaleX = zoom; scaleY = zoom
+                translationX = translation.x; translationY = translation.y
+            })
         } else {
             val cloudPhoto = CloudDrive.isCloud(media)
             AsyncImage(
@@ -368,9 +435,11 @@ fun ViewerScreen(
                 var transformed = false
                 var origin: Long? = null
                 var wasSeek = false
+                var following = false // the picture moves with the finger
+                var changed = false
                 var beyondEdge = 0f // dragged on after the zoomed picture reached its edge
                 var upAt = down.uptimeMillis
-                do {
+                try { do {
                     val event = awaitPointerEvent()
                     val pressed = event.changes.filter { it.pressed }
                     upAt = event.changes.maxOf { it.uptimeMillis }
@@ -398,7 +467,7 @@ fun ViewerScreen(
                             val delta = pointer.position - pointer.previousPosition
                             if (!transformed) { dx += delta.x; dy += delta.y }
                             val threshold = with(density) { 18.dp.toPx() }
-                            if (media.isVideo && !transformed &&
+                            if (media.isVideo && !transformed && !following && nowActive &&
                                 (wasSeek || (abs(dx) > threshold && abs(dx) > abs(dy) * 1.15f))) {
                                 if (!wasSeek) showControls()
                                 wasSeek = true
@@ -413,6 +482,11 @@ fun ViewerScreen(
                                     zoom, size.width.toFloat(), size.height.toFloat())
                                 beyondEdge += wanted.y - translation.y
                                 pointer.consume()
+                            } else if (!transformed && !wasSeek && (following ||
+                                    (abs(dy) > threshold && abs(dy) > abs(dx) * 1.2f))) {
+                                following = true
+                                onDrag(delta.y)
+                                pointer.consume()
                             }
                         }
                     }
@@ -421,13 +495,14 @@ fun ViewerScreen(
 
                 val tapLimit = with(density) { 10.dp.toPx() }
                 val verticalLimit = with(density) { 85.dp.toPx() }
-                val isTap = !transformed && !wasSeek &&
+                val isTap = !transformed && !wasSeek && !following && nowActive &&
                     abs(dx) < tapLimit && abs(dy) < tapLimit
                 val direction = if (transformed || wasSeek) 0 else PlayerMath.verticalSwipe(
                     dx, dy, verticalLimit, zoomed = zoom > 1.01f, upAt - down.uptimeMillis, beyondEdge)
                 if (direction != 0) {
                     pendingTap?.cancel(); pendingTap = null; lastTapTime = -1
                     if (onChange(direction)) {
+                        changed = true
                         // The outgoing video's image keeps sliding, but its
                         // audio stops immediately before the next player starts.
                         player?.pause()
@@ -500,9 +575,13 @@ fun ViewerScreen(
                     pendingTap?.cancel(); pendingTap = null
                     lastTapTime = -1; lastTapSide = 0
                 }
+                } finally {
+                    // Also when Android takes the gesture away: never stay between two items.
+                    if (following && !changed) onDragEnd()
+                }
             }
         })
-        if (media.isVideo && (buffering || streamProblem != null)) {
+        if (active && media.isVideo && (buffering || streamProblem != null)) {
             Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                 if (streamProblem?.startsWith("播放失敗") != true)
                     CircularProgressIndicator(color = Color.White, modifier = Modifier.size(40.dp))
@@ -728,12 +807,35 @@ private fun ProgressLine(
     )
 }
 
+/** The gallery's thumbnail, until the video itself has a picture. */
+@Composable
+private fun VideoPoster(media: LocalMedia, modifier: Modifier) {
+    val context = LocalContext.current
+    val file by produceState(
+        if (CloudDrive.isCloud(media)) CloudThumbs.cached(context, media) else VideoFrames.cached(context, media),
+        media.key
+    ) {
+        if (value == null) value = if (CloudDrive.isCloud(media)) CloudThumbs.load(context, media)
+            else if (media.id > 0) VideoFrames.load(context, media) else null
+    }
+    file?.let {
+        AsyncImage(
+            model = ImageRequest.Builder(context).data(it).crossfade(false).build(),
+            contentDescription = null, contentScale = ContentScale.Fit, modifier = modifier
+        )
+    }
+}
+
 /**
- * Measures how smoothly a cloud video played and writes one line to the debug log:
- * time to the first picture, stalls and waits after seeking.
+ * Measures how smoothly a video played and writes one line to the debug log: time to the
+ * first picture, stalls, waits after seeking and frames the phone did not show in time.
  */
-private class StreamStats(private val media: LocalMedia) : Player.Listener {
-    private val opened = android.os.SystemClock.elapsedRealtime()
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private class StreamStats(private val media: LocalMedia) :
+    androidx.media3.exoplayer.analytics.AnalyticsListener {
+    private var opened = 0L
+    private var running = false
+    private var dropped = 0
     private var firstPicture = -1L
     private var waitingSince = -1L
     private var afterSeek = false
@@ -742,17 +844,32 @@ private class StreamStats(private val media: LocalMedia) : Player.Listener {
     private var seeks = 0
     private var seekMs = 0L
 
-    override fun onRenderedFirstFrame() {
-        if (firstPicture < 0) firstPicture = android.os.SystemClock.elapsedRealtime() - opened
+    /** The video came on screen, [ready] = its picture was already there. */
+    fun begin(ready: Boolean) {
+        if (running) return
+        running = true
+        opened = android.os.SystemClock.elapsedRealtime()
+        firstPicture = if (ready) 0L else -1L
+        waitingSince = -1L; afterSeek = false
+        stalls = 0; stallMs = 0L; seeks = 0; seekMs = 0L; dropped = 0
+    }
+
+    override fun onDroppedVideoFrames(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, droppedFrames: Int, elapsedMs: Long) {
+        if (running) dropped += droppedFrames
+    }
+
+    override fun onRenderedFirstFrame(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, output: Any, renderTimeMs: Long) {
+        if (running && firstPicture < 0) firstPicture = android.os.SystemClock.elapsedRealtime() - opened
     }
 
     override fun onPositionDiscontinuity(
-        oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int
+        eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int
     ) {
         if (reason == Player.DISCONTINUITY_REASON_SEEK) afterSeek = true
     }
 
-    override fun onPlaybackStateChanged(playbackState: Int) {
+    override fun onPlaybackStateChanged(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, playbackState: Int) {
+        if (!running) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (playbackState == Player.STATE_BUFFERING) {
             if (firstPicture >= 0 && waitingSince < 0) waitingSince = now
@@ -767,10 +884,15 @@ private class StreamStats(private val media: LocalMedia) : Player.Listener {
     }
 
     fun log() {
+        if (!running || !media.isVideo) return
+        running = false
+        // Videos on the phone: only worth a line when something was not smooth.
+        if (!CloudDrive.isCloud(media) && dropped == 0 && stalls == 0 &&
+            firstPicture in 0L..1_000L) return
         val mbps = if (media.durationMs > 0) media.size * 8.0 / media.durationMs / 1000 else 0.0
-        AppLog.i("Player", "雲端播放統計 ${AppLog.file(media.name)}：%.1f Mbps，首畫面 %s，卡頓 %d 次共 %d ms，跳轉 %d 次平均 %d ms"
+        AppLog.i("Player", "${if (CloudDrive.isCloud(media)) "雲端" else "本機"}播放統計 ${AppLog.file(media.name)}：%.1f Mbps，首畫面 %s，卡頓 %d 次共 %d ms，跳轉 %d 次平均 %d ms，掉格 %d"
             .format(mbps, if (firstPicture >= 0) "$firstPicture ms"
-                else "未出現（等了 ${android.os.SystemClock.elapsedRealtime() - opened} ms）", stalls, stallMs, seeks, if (seeks > 0) seekMs / seeks else 0L))
+                else "未出現（等了 ${android.os.SystemClock.elapsedRealtime() - opened} ms）", stalls, stallMs, seeks, if (seeks > 0) seekMs / seeks else 0L, dropped))
     }
 }
 

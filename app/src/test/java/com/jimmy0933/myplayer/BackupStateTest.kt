@@ -240,6 +240,12 @@ class BackupStateTest {
         assertTrue(!PlayerMath.endsTooEarly(java.net.SocketException("Connection reset")))
     }
 
+    @Test fun loadsAheadInTheDirectionOfTheSwipe() {
+        org.junit.Assert.assertEquals(listOf(6, 4, 7, 8), PlayerMath.preloadOrder(5, 1, false))
+        org.junit.Assert.assertEquals(listOf(4, 6, 3, 2), PlayerMath.preloadOrder(5, -1, false))
+        org.junit.Assert.assertEquals(listOf(6, 4), PlayerMath.preloadOrder(5, 1, true))
+    }
+
     @Test fun renewsARejectedTokenOnce() {
         val tokens = ArrayDeque(listOf("old", "new", "never"))
         val forgotten = mutableListOf<String>()

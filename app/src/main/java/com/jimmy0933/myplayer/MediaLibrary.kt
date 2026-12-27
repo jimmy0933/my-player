@@ -104,6 +104,16 @@ object PlayerMath {
         return if (!vertical || !meant) 0 else if (dy < 0) 1 else -1
     }
 
+    /**
+     * Which items to load ahead of [index], most likely first: three in the direction of the
+     * last swipe and one back; on mobile data only the next and the previous one.
+     */
+    fun preloadOrder(index: Int, direction: Int, metered: Boolean): List<Int> {
+        val step = if (direction < 0) -1 else 1
+        return if (metered) listOf(index + step, index - step)
+            else listOf(index + step, index - step, index + 2 * step, index + 3 * step)
+    }
+
     /** Quick: covers the shortest distance that counts as a swipe in this time or less. */
     private const val QUICK_SWIPE_MS = 120L
 

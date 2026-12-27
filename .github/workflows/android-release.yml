@@ -92,10 +92,10 @@ jobs:
           grep -Fq 'isExternalVideo = openedExternally' "$MAIN"
           grep -Fq 'request.uri' "$EXTERNAL"
           PLAYER_LAYOUT=app/src/main/res/layout/view_player.xml
-          grep -Fq 'mediaTransition.AnimatedContent(' "$MAIN"
-          grep -Fq 'slideInVertically(' "$MAIN"
-          grep -Fq 'slideOutVertically(' "$MAIN"
-          grep -Fq 'mediaTransition.isRunning' "$MAIN"
+          grep -Fq 'VerticalPager(' "$MAIN"
+          grep -Fq 'pager.dispatchRawDelta(' "$MAIN"
+          grep -Fq 'pager.animateScrollToPage(' "$MAIN"
+          grep -Fq 'beyondViewportPageCount = 1' "$MAIN"
           grep -Fq 'player?.pause()' "$VIEWER"
           grep -Fq 'app:surface_type="texture_view"' "$PLAYER_LAYOUT"
           MATH=app/src/main/java/com/jimmy0933/myplayer/MediaLibrary.kt
@@ -225,7 +225,14 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · old messages no longer reappear
+          # My Player v$VERSION · smoother changing of videos
+
+          - The picture follows the finger when swiping up or down, and springs back if it was not far enough. Quick swipes in a row are no longer ignored.
+          - The next and previous video are set up in advance and start at once. Until a video has a picture, its thumbnail is shown instead of black.
+          - On Wi-Fi, three videos ahead in the swiping direction are preloaded; on mobile data still only the next and previous one.
+          - The debug log also counts dropped frames.
+
+          ## v1.1.85 · old messages no longer reappear
 
           - A message about the last action is shown once; it no longer comes back when returning to the list.
           - An incomplete or damaged cloud video is reported as such after a few seconds, instead of "reconnecting" over and over.
