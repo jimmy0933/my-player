@@ -1217,6 +1217,62 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         }
     }
 
+    // Handed to the Secure Folder; looked at again when this app is back on screen.
+    var sentToSecure by remember { mutableStateOf<List<LocalMedia>>(emptyList()) }
+    var leftOutside by remember { mutableStateOf<List<LocalMedia>>(emptyList()) }
+    val secureFolderAction = remember { SecureFolder.action(context) }
+    fun secureFolder(items: List<LocalMedia>) {
+        if (items.isEmpty()) return
+        if (!SecureFolder.inside && items.size > SecureFolder.MAX_ITEMS) {
+            notice = "一次最多移 ${SecureFolder.MAX_ITEMS} 個，請分批選取"; return
+        }
+        try {
+            if (SecureFolder.inside) {
+                SecureFolder.openGallery(context, items.singleOrNull())
+                notice = "請在三星相簿選取檔案 → ⋮ →「從安全資料夾移出」"
+                android.widget.Toast.makeText(context, notice, android.widget.Toast.LENGTH_LONG).show()
+            } else {
+                sentToSecure = items
+                if (!SecureFolder.send(context, items)) android.widget.Toast.makeText(context,
+                    "請選擇「安全資料夾」", android.widget.Toast.LENGTH_LONG).show()
+            }
+        } catch (e: RuntimeException) {
+            sentToSecure = emptyList()
+            AppLog.w("SecureFolder", "無法開啟", e)
+            notice = if (SecureFolder.inside) "無法開啟三星相簿，請在安全資料夾裡自行開啟"
+                else "無法開啟安全資料夾"
+        }
+    }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(lifecycle) {
+        var paused = false
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) paused = sentToSecure.isNotEmpty()
+            else if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && paused) {
+                paused = false
+                val sent = sentToSecure
+                sentToSecure = emptyList()
+                scope.launch {
+                    delay(1_000) // the media list follows a moved file a moment later
+                    val current = MediaLibrary.load(context)
+                    val there = current.map { it.key }.toSet()
+                    val left = sent.filter { it.key in there }
+                    AppLog.i("SecureFolder", "回到 App：${sent.size} 個中有 ${left.size} 個原檔還在")
+                    gallery = current
+                    val gone = sent.map { it.key }.toSet() - left.map { it.key }.toSet()
+                    selected = selected - gone
+                    if (gone.isNotEmpty()) {
+                        viewerItems = viewerItems?.filter { it.key !in gone }?.takeIf { it.isNotEmpty() }
+                        viewerIndex = viewerIndex.coerceIn(0, (viewerItems?.lastIndex ?: 0))
+                        notice = "已移至安全資料夾：${gone.size} 個"
+                    }
+                    leftOutside = left
+                }
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
     fun requestDelete(items: List<LocalMedia>) {
         if (items.isEmpty() || deleteQueue.isNotEmpty() || activeDelete.isNotEmpty()) return
         // Android's MediaStore permission sheet is the only confirmation.
@@ -1433,6 +1489,9 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                             } else false
                         }
                     },
+                    secureFolderAction = secureFolderAction.takeUnless {
+                        CloudDrive.isCloud(displayed) || openedExternally },
+                    onSecureFolder = { secureFolder(listOf(displayed)) },
                     onRepairMp4 = {
                         if (CloudDrive.isCloud(displayed)) notice = "雲端備份無法修復，請對本機原檔操作"
                         else showRepairPrompt = displayed
@@ -1616,6 +1675,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                         else checkBackup("目前列表", visible)
                         return@GalleryScreen
                     }
+                    "安全資料夾" -> { secureFolder(gallery.filter { it.key in selected }); return@GalleryScreen }
                     "備份列表" -> { startBackup(visible); return@GalleryScreen }
                 }
                 operation = kind
@@ -1623,7 +1683,21 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 if (kind == "刪除") requestDelete(operationItems)
                 else showFolderPicker = true
             },
+            secureFolderAction = secureFolderAction,
             onOpenSettings = { showSettings = true }
+        )
+    }
+
+    if (leftOutside.isNotEmpty()) {
+        val left = leftOutside
+        AlertDialog(
+            onDismissRequest = { leftOutside = emptyList() },
+            title = { Text("${left.size} 個原檔還在外面") },
+            text = { Text("如果安全資料夾是用「複製」存入，或還沒存完，原檔會留在原位。\n\n" +
+                "請先打開安全資料夾，確認檔案在裡面而且能播放，再刪除原檔。沒有存進去的話，請按「保留」。") },
+            confirmButton = { TextButton(onClick = { leftOutside = emptyList(); requestDelete(left) }) {
+                Text("刪除原檔", color = SettingsColors.Danger) } },
+            dismissButton = { TextButton(onClick = { leftOutside = emptyList() }) { Text("保留") } }
         )
     }
 

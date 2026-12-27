@@ -90,6 +90,8 @@ fun GalleryScreen(
     onClearSelection: () -> Unit,
     onSelectAll: (List<LocalMedia>) -> Unit = {},
     onFileAction: (String) -> Unit,
+    /** Name of the Secure Folder item; null where there is none. */
+    secureFolderAction: String? = null,
     onOpenSettings: () -> Unit,
     cloudStatus: String = "",
     cloudLoading: Boolean = false,
@@ -329,6 +331,11 @@ fun GalleryScreen(
                             text = { Text("移動選取（${selected.size}）") },
                             leadingIcon = { Icon(Icons.Default.DriveFileMove, null) },
                             onClick = { menuOpen = false; onFileAction("移動") }
+                        )
+                        if (secureFolderAction != null) DropdownMenuItem(
+                            text = { Text("$secureFolderAction（${selected.size}）") },
+                            leadingIcon = { Icon(Icons.Default.Lock, null) },
+                            onClick = { menuOpen = false; onFileAction("安全資料夾") }
                         )
                     }
                     if (selectionMode) {

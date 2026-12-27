@@ -60,6 +60,8 @@ fun ViewerScreen(
     media: LocalMedia,
     onBack: () -> Unit,
     onChange: (Int) -> Boolean,
+    secureFolderAction: String? = null,
+    onSecureFolder: () -> Unit = {},
     onRepairMp4: () -> Unit,
     resumePositionMs: Long,
     onVideoStarted: () -> Unit,
@@ -548,6 +550,14 @@ fun ViewerScreen(
                             onClick = {
                                 previewMenuOpen = false
                                 showDetails = true
+                            }
+                        )
+                        if (secureFolderAction != null) DropdownMenuItem(
+                            text = { Text(secureFolderAction) },
+                            onClick = {
+                                previewMenuOpen = false
+                                player?.pause()
+                                onSecureFolder()
                             }
                         )
                         DropdownMenuItem(

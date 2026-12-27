@@ -232,4 +232,13 @@ class BackupStateTest {
         assertTrue(local().isEmpty())
         assertTrue(savedSettings.favoriteKeys(emptyList()).single().startsWith("https://"))
     }
+
+    @Test fun recognizesTheSecureFolderOnly() {
+        assertTrue(SecureFolder.isSecureFolder("com.samsung.knox.securefolder", "x.Share", "Secure Folder"))
+        assertTrue(SecureFolder.isSecureFolder("com.samsung.android.x", "x.Y", "安全資料夾"))
+        assertTrue(!SecureFolder.isSecureFolder("com.other.app", "x.Y", "Secure Folder"))
+        assertTrue(!SecureFolder.isSecureFolder("com.google.android.gm", "x.Y", "Gmail"))
+        assertTrue(SecureFolder.isSecureUser(150))
+        assertTrue(!SecureFolder.isSecureUser(0) && !SecureFolder.isSecureUser(95))
+    }
 }

@@ -225,7 +225,13 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · main account: no false "changed by another phone"
+          # My Player v$VERSION · move to Samsung's Secure Folder
+
+          - Selected photos and videos, or the one being viewed, can be handed to the Secure
+            Folder from the menu; originals left behind can be deleted afterwards.
+          - Inside the Secure Folder the same item opens Samsung's Gallery to move files out.
+
+          ## v1.1.80 · main account: no false "changed by another phone"
 
           - Settings that reached Google while the network dropped are recognized as this phone's
             own, instead of asking which copy to use.
