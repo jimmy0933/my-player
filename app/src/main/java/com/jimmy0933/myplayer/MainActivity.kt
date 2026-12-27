@@ -1217,67 +1217,49 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         }
     }
 
-    // Handed to the Secure Folder; looked at again when this app is back on screen.
-    var sentToSecure by remember { mutableStateOf<List<LocalMedia>>(emptyList()) }
-    var leftOutside by remember { mutableStateOf<List<LocalMedia>>(emptyList()) }
-    val secureFolderAction = remember { SecureFolder.action(context) }
-    fun secureFolder(items: List<LocalMedia>) {
-        if (items.isEmpty()) return
-        if (!SecureFolder.inside && items.size > SecureFolder.MAX_ITEMS) {
-            notice = "一次最多移 ${SecureFolder.MAX_ITEMS} 個，請分批選取"; return
-        }
-        try {
-            if (SecureFolder.inside) {
-                SecureFolder.openGallery(context, items.singleOrNull())
-                notice = "請在三星相簿選取檔案 → ⋮ →「從安全資料夾移出」"
-                android.widget.Toast.makeText(context, notice, android.widget.Toast.LENGTH_LONG).show()
-            } else {
-                sentToSecure = items
-                if (!SecureFolder.send(context, items)) android.widget.Toast.makeText(context,
-                    "請選擇「安全資料夾」", android.widget.Toast.LENGTH_LONG).show()
-            }
-        } catch (e: RuntimeException) {
-            sentToSecure = emptyList()
-            AppLog.w("SecureFolder", "無法開啟", e)
-            notice = if (SecureFolder.inside) "無法開啟三星相簿，請在安全資料夾裡自行開啟"
-                else "無法開啟安全資料夾"
-        }
-    }
-    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    androidx.compose.runtime.DisposableEffect(lifecycle) {
-        var paused = false
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) paused = sentToSecure.isNotEmpty()
-            else if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && paused) {
-                paused = false
-                val sent = sentToSecure
-                sentToSecure = emptyList()
-                scope.launch {
-                    delay(1_000) // the media list follows a moved file a moment later
-                    val current = MediaLibrary.load(context)
-                    val there = current.map { it.key }.toSet()
-                    val left = sent.filter { it.key in there }
-                    AppLog.i("SecureFolder", "回到 App：${sent.size} 個中有 ${left.size} 個原檔還在")
-                    gallery = current
-                    val gone = sent.map { it.key }.toSet() - left.map { it.key }.toSet()
-                    selected = selected - gone
-                    if (gone.isNotEmpty()) {
-                        viewerItems = viewerItems?.filter { it.key !in gone }?.takeIf { it.isNotEmpty() }
-                        viewerIndex = viewerIndex.coerceIn(0, (viewerItems?.lastIndex ?: 0))
-                        notice = "已移至安全資料夾：${gone.size} 個"
-                    }
-                    leftOutside = left
-                }
-            }
-        }
-        lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
-    }
     fun requestDelete(items: List<LocalMedia>) {
         if (items.isEmpty() || deleteQueue.isNotEmpty() || activeDelete.isNotEmpty()) return
         // Android's MediaStore permission sheet is the only confirmation.
         // Do not show an additional in-app delete confirmation dialog.
         deleteQueue = items.distinctBy { it.key }
+    }
+
+    var otherSpaceProblem by remember { mutableStateOf<String?>(null) }
+    // Files that My Player on the other side of the phone has stored completely are deleted here.
+    val otherSpaceAction = remember { OtherSpace.action(OtherSpace.inside(context)) }
+    val otherSpaceLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()) { result ->
+        val received = result.data?.getStringArrayExtra(OtherSpace.RECEIVED)?.toSet().orEmpty()
+        val error = result.data?.getStringExtra(OtherSpace.ERROR).orEmpty()
+        AppLog.i("OtherSpace", "另一邊已收到 ${received.size} 個" + if (error.isBlank()) "" else "；$error")
+        if (received.isEmpty()) notice = "沒有移動任何檔案，原檔都還在" +
+            if (error.isBlank()) "" else "\n$error"
+        else scope.launch {
+            val current = MediaLibrary.load(context)
+            gallery = current
+            notice = "另一邊已收到 ${received.size} 個，接著刪除這邊的原檔" +
+                if (error.isBlank()) "" else "\n其餘沒有移動：$error"
+            requestDelete(current.filter { it.key in received })
+        }
+    }
+    fun moveToOtherSpace(items: List<LocalMedia>) {
+        if (items.isEmpty()) return
+        if (items.size > OtherSpace.MAX_ITEMS) {
+            notice = "一次最多移 ${OtherSpace.MAX_ITEMS} 個，請分批選取"; return
+        }
+        val intent = OtherSpace.handOver(context, items)
+        if (intent == null) {
+            otherSpaceProblem = OtherSpace.problem(context)
+            AppLog.w("OtherSpace", "找不到另一邊的 My Player")
+            return
+        }
+        AppLog.i("OtherSpace", "$otherSpaceAction：${items.size} 個（${intent.action}）")
+        try {
+            otherSpaceLauncher.launch(intent)
+        } catch (e: RuntimeException) {
+            AppLog.w("OtherSpace", "無法交給另一邊", e)
+            notice = "無法交給另一邊：${e.message ?: e.javaClass.simpleName}"
+        }
     }
 
     val deleteLauncher = rememberLauncherForActivityResult(
@@ -1489,9 +1471,9 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                             } else false
                         }
                     },
-                    secureFolderAction = secureFolderAction.takeUnless {
+                    otherSpaceAction = otherSpaceAction.takeUnless {
                         CloudDrive.isCloud(displayed) || openedExternally },
-                    onSecureFolder = { secureFolder(listOf(displayed)) },
+                    onOtherSpace = { moveToOtherSpace(listOf(displayed)) },
                     onRepairMp4 = {
                         if (CloudDrive.isCloud(displayed)) notice = "雲端備份無法修復，請對本機原檔操作"
                         else showRepairPrompt = displayed
@@ -1675,7 +1657,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                         else checkBackup("目前列表", visible)
                         return@GalleryScreen
                     }
-                    "安全資料夾" -> { secureFolder(gallery.filter { it.key in selected }); return@GalleryScreen }
+                    "另一邊" -> { moveToOtherSpace(gallery.filter { it.key in selected }); return@GalleryScreen }
                     "備份列表" -> { startBackup(visible); return@GalleryScreen }
                 }
                 operation = kind
@@ -1683,21 +1665,17 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 if (kind == "刪除") requestDelete(operationItems)
                 else showFolderPicker = true
             },
-            secureFolderAction = secureFolderAction,
+            otherSpaceAction = otherSpaceAction,
             onOpenSettings = { showSettings = true }
         )
     }
 
-    if (leftOutside.isNotEmpty()) {
-        val left = leftOutside
+    otherSpaceProblem?.let { problem ->
         AlertDialog(
-            onDismissRequest = { leftOutside = emptyList() },
-            title = { Text("${left.size} 個原檔還在外面") },
-            text = { Text("如果安全資料夾是用「複製」存入，或還沒存完，原檔會留在原位。\n\n" +
-                "請先打開安全資料夾，確認檔案在裡面而且能播放，再刪除原檔。沒有存進去的話，請按「保留」。") },
-            confirmButton = { TextButton(onClick = { leftOutside = emptyList(); requestDelete(left) }) {
-                Text("刪除原檔", color = SettingsColors.Danger) } },
-            dismissButton = { TextButton(onClick = { leftOutside = emptyList() }) { Text("保留") } }
+            onDismissRequest = { otherSpaceProblem = null },
+            title = { Text("還不能$otherSpaceAction") },
+            text = { Text(problem) },
+            confirmButton = { TextButton(onClick = { otherSpaceProblem = null }) { Text("知道了") } }
         )
     }
 

@@ -225,7 +225,12 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · change video while zoomed in
+          # My Player v$VERSION · move files in and out of Island's space
+
+          - "移至壺中界" and, in the copy inside it, "移出壺中界" replace the Samsung Secure Folder item. My Player has to be installed on both sides (v1.1.84 or later).
+          - The other side stores the files and checks that they are complete before the originals are deleted. Nothing goes over the network.
+
+          ## v1.1.83 · change video while zoomed in
 
           - Zoomed in, a quick swipe up or down goes to the next or previous item; a slow drag
             still moves the picture, and dragging on past its edge changes the item too.

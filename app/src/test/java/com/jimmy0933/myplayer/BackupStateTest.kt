@@ -234,13 +234,14 @@ class BackupStateTest {
         assertTrue(savedSettings.favoriteKeys(emptyList()).single().startsWith("https://"))
     }
 
-    @Test fun recognizesTheSecureFolderOnly() {
-        assertTrue(SecureFolder.isSecureFolder("com.samsung.knox.securefolder", "x.Share", "Secure Folder"))
-        assertTrue(SecureFolder.isSecureFolder("com.samsung.android.x", "x.Y", "安全資料夾"))
-        assertTrue(!SecureFolder.isSecureFolder("com.other.app", "x.Y", "Secure Folder"))
-        assertTrue(!SecureFolder.isSecureFolder("com.google.android.gm", "x.Y", "Gmail"))
-        assertTrue(SecureFolder.isSecureUser(150))
-        assertTrue(!SecureFolder.isSecureUser(0) && !SecureFolder.isSecureUser(95))
+    @Test fun acceptsOnlyMediaOfTheOtherSide() {
+        assertTrue(OtherSpace.fromOtherSide("content", "0@media"))
+        assertTrue(OtherSpace.fromOtherSide("content", "10@media"))
+        assertTrue(!OtherSpace.fromOtherSide("content", "media"))
+        assertTrue(!OtherSpace.fromOtherSide("content", "0@media.evil"))
+        assertTrue(!OtherSpace.fromOtherSide("file", null))
+        assertTrue(OtherSpace.isForwarder("android", "com.android.internal.app.ForwardIntentToManagedProfile"))
+        assertTrue(!OtherSpace.isForwarder("com.other", "x.ForwardIntentToParent"))
     }
 
     @Test fun renewsARejectedTokenOnce() {

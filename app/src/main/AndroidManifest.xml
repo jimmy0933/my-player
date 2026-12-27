@@ -15,12 +15,6 @@
     <!-- Optional: lets move/copy place media in any folder (Download, custom folders). -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage"/>
-    <!-- Finding Samsung's Secure Folder among the apps that take shared files. -->
-    <queries>
-        <intent><action android:name="android.intent.action.SEND"/><data android:mimeType="*/*"/></intent>
-        <intent><action android:name="android.intent.action.SEND_MULTIPLE"/><data android:mimeType="*/*"/></intent>
-        <package android:name="com.sec.android.gallery3d"/>
-    </queries>
     <application
         android:label="My Player"
         android:allowBackup="false"
@@ -41,6 +35,18 @@
                 <category android:name="android.intent.category.DEFAULT"/>
                 <data android:scheme="content" android:mimeType="video/*"/>
                 <data android:scheme="file" android:mimeType="video/*"/>
+            </intent-filter>
+        </activity>
+        <!-- Files from My Player on the other side of the phone (Island's work profile). -->
+        <activity android:name=".ReceiveActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density|fontScale|locale|layoutDirection">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <action android:name="android.intent.action.SEND"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="application/vnd.com.jimmy0933.myplayer.transfer"/>
             </intent-filter>
         </activity>
         <service
