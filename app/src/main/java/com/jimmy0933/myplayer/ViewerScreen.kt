@@ -354,6 +354,8 @@ fun ViewerScreen(
             )
         }
         // One-finger vertical: next/previous media. Horizontal video: direct seeking.
+        // Zoomed in, a slow vertical drag moves the picture; a quick swipe, or dragging on
+        // past its edge, still changes the media.
         // Two-finger: zoom and pan. Touching progress controls does not hit this layer.
         Box(Modifier.fillMaxSize().pointerInput(media.key, player) {
             awaitEachGesture {
@@ -365,9 +367,17 @@ fun ViewerScreen(
                 var transformed = false
                 var origin: Long? = null
                 var wasSeek = false
+                var beyondEdge = 0f // dragged on after the zoomed picture reached its edge
+                var upAt = down.uptimeMillis
                 do {
                     val event = awaitPointerEvent()
                     val pressed = event.changes.filter { it.pressed }
+                    upAt = event.changes.maxOf { it.uptimeMillis }
+                    // A fast finger still moves between the last move and letting go.
+                    if (pressed.isEmpty() && !transformed) event.changes.singleOrNull()?.let {
+                        dx += it.position.x - it.previousPosition.x
+                        dy += it.position.y - it.previousPosition.y
+                    }
                     when {
                         pressed.size >= 2 -> {
                             transformed = true
@@ -397,8 +407,10 @@ fun ViewerScreen(
                                 pointer.consume()
                             } else if (zoom > 1.01f) {
                                 val deltaPan = if (media.isVideo) Offset(0f, delta.y) else delta
-                                translation = boundedPan(translation + deltaPan,
+                                val wanted = translation + deltaPan
+                                translation = boundedPan(wanted,
                                     zoom, size.width.toFloat(), size.height.toFloat())
+                                beyondEdge += wanted.y - translation.y
                                 pointer.consume()
                             }
                         }
@@ -410,10 +422,10 @@ fun ViewerScreen(
                 val verticalLimit = with(density) { 85.dp.toPx() }
                 val isTap = !transformed && !wasSeek &&
                     abs(dx) < tapLimit && abs(dy) < tapLimit
-                if (!transformed && !wasSeek && zoom <= 1.01f &&
-                    abs(dy) > verticalLimit && abs(dy) > abs(dx) * 1.2f) {
+                val direction = if (transformed || wasSeek) 0 else PlayerMath.verticalSwipe(
+                    dx, dy, verticalLimit, zoomed = zoom > 1.01f, upAt - down.uptimeMillis, beyondEdge)
+                if (direction != 0) {
                     pendingTap?.cancel(); pendingTap = null; lastTapTime = -1
-                    val direction = if (dy < 0) 1 else -1
                     if (onChange(direction)) {
                         // The outgoing video's image keeps sliding, but its
                         // audio stops immediately before the next player starts.

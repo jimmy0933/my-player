@@ -225,7 +225,12 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · long backups survive an expired Google sign-in
+          # My Player v$VERSION · change video while zoomed in
+
+          - Zoomed in, a quick swipe up or down goes to the next or previous item; a slow drag
+            still moves the picture, and dragging on past its edge changes the item too.
+
+          ## v1.1.82 · long backups survive an expired Google sign-in
 
           - Starting or continuing an upload, and deleting cloud files, renew an expired
             Google token by themselves instead of failing.

@@ -278,4 +278,22 @@ class BackupStateTest {
         CloudDrive.recoverUpload(DriveHttpException(401, null, "x"), 0, { renewed++ }, { _, _ -> }) { 0L }
         assertEquals(1, renewed)
     }
+
+    @Test fun swipesChangeMediaWhileZoomedIn() {
+        fun swipe(dy: Float, zoomed: Boolean, ms: Long, beyond: Float = 0f, dx: Float = 0f) =
+            PlayerMath.verticalSwipe(dx, dy, 100f, zoomed, ms, beyond)
+        // Not zoomed: as before, however slow.
+        assertEquals(1, swipe(-200f, false, 900))
+        assertEquals(-1, swipe(200f, false, 900))
+        assertEquals(0, swipe(-80f, false, 100))
+        // Zoomed: quick changes, slow only moves the picture unless past its edge.
+        assertEquals(1, swipe(-200f, true, 200))
+        assertEquals(-1, swipe(200f, true, 200))
+        assertEquals(1, swipe(-600f, true, 500)) // a long swipe takes longer
+        assertEquals(0, swipe(-300f, true, 600))
+        assertEquals(0, swipe(-200f, true, 900))
+        assertEquals(1, swipe(-400f, true, 900, beyond = -150f))
+        assertEquals(0, swipe(-400f, true, 900, beyond = -50f))
+        assertEquals(0, swipe(-200f, true, 200, dx = 190f))
+    }
 }

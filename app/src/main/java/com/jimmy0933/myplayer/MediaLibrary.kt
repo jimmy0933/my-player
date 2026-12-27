@@ -84,6 +84,21 @@ object MediaLibrary {
 }
 
 object PlayerMath {
+    /**
+     * 1 = next, -1 = previous, 0 = no change. While [zoomed], a drag also moves the picture:
+     * only a quick swipe, or one that went [limit] past the picture's edge, changes the media.
+     */
+    fun verticalSwipe(dx: Float, dy: Float, limit: Float, zoomed: Boolean,
+                      durationMs: Long, beyondEdge: Float): Int {
+        val vertical = kotlin.math.abs(dy) > limit && kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.2f
+        val meant = !zoomed || kotlin.math.abs(dy) * QUICK_SWIPE_MS >= limit * durationMs ||
+            (kotlin.math.abs(beyondEdge) > limit && beyondEdge * dy > 0)
+        return if (!vertical || !meant) 0 else if (dy < 0) 1 else -1
+    }
+
+    /** Quick: covers the shortest distance that counts as a swipe in this time or less. */
+    private const val QUICK_SWIPE_MS = 120L
+
     /** Memory for streamed video: a quarter of the app's heap, 48–160 MB. */
     fun streamBufferBytes(maxHeap: Long): Int =
         (maxHeap / 4).coerceIn(48L * 1024 * 1024, 160L * 1024 * 1024).toInt()
