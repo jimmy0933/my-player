@@ -106,9 +106,12 @@ fun ViewerScreen(
                     val limit = if (error.errorCode ==
                         androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) 3 else 20
                     val cloud = CloudDrive.isCloud(media)
-                    streamProblem = if (cloud) "播放失敗，點畫面中央重試"
+                    val incomplete = PlayerMath.endsTooEarly(error)
+                    streamProblem = if (cloud && (incomplete || error.errorCode in 3000..3999))
+                        "無法播放：這個影片檔不完整或已損壞"
+                        else if (cloud) "播放失敗，點畫面中央重試"
                         else "播放失敗：檔案損壞，或手機不支援這種格式"
-                    if (cloud && error.errorCode in 2000..2999 && recoveries < limit) {
+                    if (cloud && !incomplete && error.errorCode in 2000..2999 && recoveries < limit) {
                         recoveries++
                         streamProblem = "連線中斷，正在重新連線…"
                         val player = this@apply

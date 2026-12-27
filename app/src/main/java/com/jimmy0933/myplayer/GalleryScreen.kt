@@ -62,6 +62,8 @@ fun GalleryScreen(
     loading: Boolean,
     hasPermission: Boolean,
     notice: String,
+    onNoticeShown: () -> Unit,
+    backSteps: Int,
     browserMode: String,
     typeFilter: String,
     folder: String,
@@ -240,11 +242,19 @@ fun GalleryScreen(
         newCloudFolderOpen = false
         onCreateCloudFolder(FolderNavigation.storable("$cloudFolder/$name"))
     }
+    // Each message is shown once; it used to come back every time this list did.
+    val noticeScope = rememberCoroutineScope()
     LaunchedEffect(notice) {
-        if (notice.isNotBlank() && !notice.startsWith("本機離線播放")) {
-            snackbar.showSnackbar(notice, duration = SnackbarDuration.Short)
+        if (notice.isBlank()) return@LaunchedEffect
+        val text = notice
+        onNoticeShown()
+        if (text.startsWith("本機離線播放")) return@LaunchedEffect
+        noticeScope.launch {
+            snackbar.currentSnackbarData?.dismiss()
+            snackbar.showSnackbar(text, duration = SnackbarDuration.Short)
         }
     }
+    LaunchedEffect(backSteps) { snackbar.currentSnackbarData?.dismiss() }
 
     Column(Modifier.fillMaxSize().background(UiColors.Background).statusBarsPadding().navigationBarsPadding()) {
         // Only one compact title/action row. Bulk actions live in the top-right overflow.

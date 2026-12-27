@@ -1273,7 +1273,10 @@ object CloudDrive {
                     .removePrefix("Bearer "))
             }
             AppLog.w("Player", "讀取失敗第 ${loadErrorInfo.errorCount} 次（等了 " +
-                "${loadErrorInfo.loadEventInfo.loadDurationMs} ms），重試：${loadErrorInfo.exception.message}")
+                "${loadErrorInfo.loadEventInfo.loadDurationMs} ms），重試：${loadErrorInfo.exception.javaClass.simpleName} ${loadErrorInfo.exception.message.orEmpty()}")
+            // The file itself ends too early: asking again does not make it longer.
+            if (loadErrorInfo.errorCount >= 3 && PlayerMath.endsTooEarly(loadErrorInfo.exception))
+                return androidx.media3.common.C.TIME_UNSET
             return super.getRetryDelayMsFor(loadErrorInfo)
         }
     }

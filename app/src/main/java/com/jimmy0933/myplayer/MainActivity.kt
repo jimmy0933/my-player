@@ -229,7 +229,9 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     var accountQuotas by remember { mutableStateOf(mapOf<String, AccountStatus>()) }
 
     // Every user-facing result/error also goes into the copyable debug log.
-    LaunchedEffect(notice) { AppLog.i("Notice", notice) }
+    LaunchedEffect(notice) { if (notice.isNotBlank()) AppLog.i("Notice", notice) }
+    // Counts presses of Back: a message about what was done before does not follow along.
+    var backSteps by remember { mutableIntStateOf(0) }
     LaunchedEffect(operationErrors) {
         if (operationErrors.isNotEmpty()) {
             // "name：reason": only the reasons; the masked names were logged when they failed.
@@ -1334,11 +1336,21 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
 
     val inViewer = viewerItems?.getOrNull(viewerIndex)
     BackHandler(inViewer != null) { closeViewer() }
+    // The list is not on screen to show it: say it here, not after coming back.
+    LaunchedEffect(notice, inViewer != null) {
+        if (inViewer != null && notice.isNotBlank()) {
+            if (!notice.startsWith("本機離線播放"))
+                android.widget.Toast.makeText(context, notice, android.widget.Toast.LENGTH_LONG).show()
+            notice = ""
+        }
+    }
     BackHandler(inViewer == null && browserMode == "雲端" && cloudFolder.isNotBlank()) {
+        backSteps++
         cloudFolder = FolderNavigation.parent(cloudFolder)
         selected = emptySet()
     }
     BackHandler(inViewer == null && browserMode == "資料夾" && folder.isNotBlank()) {
+        backSteps++
         folder = FolderNavigation.parent(folder)
         prefs.edit().putString("gallery_folder", folder).apply()
         selected = emptySet()
@@ -1479,7 +1491,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         GalleryScreen(
             allMedia = gallery, visibleMedia = visible,
             loading = loading, hasPermission = hasLibraryPermission(activity),
-            notice = notice, browserMode = browserMode, typeFilter = typeFilter,
+            notice = notice, onNoticeShown = { notice = "" }, backSteps = backSteps,
+            browserMode = browserMode, typeFilter = typeFilter,
             folder = folder, search = search, sort = sort, listMode = listMode,
             selected = selected, favorites = favorites,
             favoriteFolders = favoriteFolders, playedVideos = playedVideos,

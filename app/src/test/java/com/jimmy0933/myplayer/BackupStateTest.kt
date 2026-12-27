@@ -234,6 +234,12 @@ class BackupStateTest {
         assertTrue(savedSettings.favoriteKeys(emptyList()).single().startsWith("https://"))
     }
 
+    @Test fun tellsAnIncompleteFileFromALostConnection() {
+        assertTrue(PlayerMath.endsTooEarly(java.io.IOException("x", java.io.EOFException())))
+        assertTrue(!PlayerMath.endsTooEarly(java.io.EOFException("\\n not found: limit=0")))
+        assertTrue(!PlayerMath.endsTooEarly(java.net.SocketException("Connection reset")))
+    }
+
     @Test fun renewsARejectedTokenOnce() {
         val tokens = ArrayDeque(listOf("old", "new", "never"))
         val forgotten = mutableListOf<String>()

@@ -85,6 +85,14 @@ object MediaLibrary {
 
 object PlayerMath {
     /**
+     * The video ended in the middle of its own data: an incomplete file. A lost connection
+     * is reported differently (SocketException, ProtocolException …).
+     */
+    fun endsTooEarly(error: Throwable): Boolean =
+        generateSequence(error) { it.cause }.take(10).any { it.javaClass == java.io.EOFException::class.java &&
+            it.message == null }
+
+    /**
      * 1 = next, -1 = previous, 0 = no change. While [zoomed], a drag also moves the picture:
      * only a quick swipe, or one that went [limit] past the picture's edge, changes the media.
      */

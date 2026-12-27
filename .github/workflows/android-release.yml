@@ -225,7 +225,12 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · Secure Folder menu item removed
+          # My Player v$VERSION · old messages no longer reappear
+
+          - A message about the last action is shown once; it no longer comes back when returning to the list.
+          - An incomplete or damaged cloud video is reported as such after a few seconds, instead of "reconnecting" over and over.
+
+          ## v1.1.84 · Secure Folder menu item removed
 
           - "移至安全資料夾" / "移出安全資料夾" are gone from the menus. Files already in Secure Folder are not touched.
 
