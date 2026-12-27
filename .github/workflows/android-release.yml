@@ -225,7 +225,12 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · smoother changing of videos
+          # My Player v$VERSION · progress while moving cloud files
+
+          - Moving, copying, renaming and deleting in the cloud shows a progress bar with the count and the current file, on every tab.
+          - The X on the bar stops after the current file; what is already done stays.
+
+          ## v1.1.86 · smoother changing of videos
 
           - The picture follows the finger when swiping up or down, and springs back if it was not far enough. Quick swipes in a row are no longer ignored.
           - The next and previous video are set up in advance and start at once. Until a video has a picture, its thumbnail is shown instead of black.

@@ -415,8 +415,11 @@ object CloudDrive {
      * [destination], in one account. Normally Drive moves the folder itself; if
      * [destination] already exists the contents are merged into it file by file.
      * Safe to run again after a failure. Returns one message per failed file.
+     * [onFile] (done, total, name) is called before each file moved one by one;
+     * false stops there.
      */
-    fun moveFolder(token: String, account: String, source: String, destination: String): List<String> {
+    fun moveFolder(token: String, account: String, source: String, destination: String,
+                   onFile: (Int, Int, String) -> Boolean): List<String> {
         val root = folderId(token)
         val before = listFiles(token, account)
         val sourceIds = before.folderIds.filterValues { it == source }.keys
@@ -436,7 +439,8 @@ object CloudDrive {
         val taken = before.items.groupBy({ FolderNavigation.normalize(it.relativePath) }, { it.name })
             .mapValues { it.value.toMutableSet() }.toMutableMap()
         val errors = mutableListOf<String>()
-        for (item in rest) {
+        for ((index, item) in rest.withIndex()) {
+            if (!onFile(index, rest.size, item.name)) return errors
             try {
                 val path = FolderNavigation.rebase(item.relativePath, source, destination)
                 val names = taken.getOrPut(path) { mutableSetOf() }
@@ -467,10 +471,10 @@ object CloudDrive {
      * Copies folder [source] (path) with its files and subfolders to [destination]
      * in one account. Files the destination already has (same name and size) are
      * skipped, so running it again only copies what is missing. Returns one
-     * message per failed file; [onFile] is called after each file.
+     * message per failed file; [onFile] is called before each file, false stops there.
      */
     fun copyFolder(context: Context, account: String, source: String, destination: String,
-                   onFile: () -> Unit): List<String> {
+                   onFile: (String) -> Boolean): List<String> {
         val before = authed(context, account) { listFiles(it, account) }
         val root = authed(context, account) { folderId(it) }
         val cache = mutableMapOf<String, String>()
@@ -481,6 +485,7 @@ object CloudDrive {
             .mapValues { (_, files) -> files.map { it.name to it.size }.toMutableSet() }.toMutableMap()
         val errors = mutableListOf<String>()
         for (item in before.items.filter { FolderNavigation.isInside(it.relativePath, source) }) {
+            if (!onFile(item.name)) return errors
             try {
                 val path = FolderNavigation.rebase(item.relativePath, source, destination)
                 val there = present.getOrPut(path) { mutableSetOf() }
@@ -494,7 +499,6 @@ object CloudDrive {
                 AppLog.e("Cloud", "複製雲端檔案失敗：${AppLog.file(item.name)}", e)
                 errors += "${item.name}：${e.message ?: e.javaClass.simpleName}"
             }
-            onFile()
         }
         return errors
     }

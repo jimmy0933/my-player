@@ -435,6 +435,25 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     fun withAccounts(action: suspend () -> Unit) {
         if (CloudDrive.accounts(context).isEmpty()) addCloudAccount(action) else withCloud(action)
     }
+    // The move, copy or delete running in Drive: shown as a progress bar on every tab.
+    var cloudWork by remember { mutableStateOf<CloudWork?>(null) }
+    var cloudStop by remember { mutableStateOf(false) }
+    /** True (with a message) while another move, copy or delete is still running. */
+    fun cloudWorkRunning(): Boolean {
+        val running = cloudWork ?: return false
+        notice = "雲端${running.kind}還在進行，請等它完成"
+        return true
+    }
+    /** Runs [action] off the main thread with the progress bar up. */
+    suspend fun <T> withCloudWork(kind: String, action: suspend () -> T): T {
+        cloudStop = false
+        cloudWork = CloudWork(kind)
+        try {
+            return withContext(Dispatchers.IO) { action() }
+        } finally {
+            cloudWork = null
+        }
+    }
     var connectRequest by remember { mutableIntStateOf(0) }
     // Set after the user chose to connect accounts later: the next read does not ask again.
     var quietLoad by remember { mutableStateOf(false) }
@@ -800,19 +819,22 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             kind == "複製" || FolderNavigation.normalize(it.relativePath) != target
         }
         if (pending.isEmpty()) { notice = "檔案已經在這個資料夾"; return }
+        if (cloudWorkRunning()) return
         val taken = cloudMedia.filter { FolderNavigation.normalize(it.relativePath) == target }
             .map { it.name }.toMutableSet()
         withAccounts {
             selected = emptySet()
-            notice = "雲端${kind}中：${pending.size} 個檔案"
+            var done = 0
             val errors = mutableListOf<String>()
-            withContext(Dispatchers.IO) {
+            withCloudWork(kind) {
                 val fallback = CloudDrive.accounts(context).first()
                 val groups = pending.groupBy { it.cloudAccount ?: fallback }
                 // Tokens first: a consent sheet reruns this whole action, so it must
                 // come up before any file is touched. Later errors stay per file.
                 groups.keys.forEach { CloudDrive.tokenBlocking(context, it) }
                 for ((account, files) in groups) {
+                    if (cloudStop) break
+                    cloudWork = CloudWork(kind, done, pending.size, files.first().name)
                     try {
                         val folder = CloudDrive.authed(context, account) { token ->
                             CloudDrive.ensurePath(token, CloudDrive.folderId(token), target, mutableMapOf())
@@ -821,6 +843,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                             CloudDrive.authed(context, account) { CloudDrive.quota(it, account) }.usable
                             else Long.MAX_VALUE
                         for (item in files) {
+                            if (cloudStop) break
+                            cloudWork = CloudWork(kind, done, pending.size, item.name)
                             try {
                                 if (kind == "複製" && item.size > usable)
                                     throw java.io.IOException("帳號 $account 空間不足（保留 1 GB）")
@@ -835,14 +859,18 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                                 AppLog.e("Cloud", "雲端${kind}失敗：${AppLog.file(item.name)} → ${AppLog.folder(target)}", e)
                                 errors += "${item.name}：${e.message ?: e.javaClass.simpleName}"
                             }
+                            done++
                         }
                     } catch (e: Exception) {
                         AppLog.e("Cloud", "雲端${kind}：帳號 $account 無法使用 ${AppLog.folder(target)}", e)
                         files.forEach { errors += "${it.name}：${e.message ?: e.javaClass.simpleName}" }
+                        done += files.size
                     }
                 }
             }
-            notice = "雲端${kind}完成：成功 ${pending.size - errors.size} 個，失敗 ${errors.size} 個"
+            notice = (if (done < pending.size) "已停止雲端$kind" else "雲端${kind}完成") +
+                "：成功 ${done - errors.size} 個，失敗 ${errors.size} 個" +
+                if (done < pending.size) "，其餘 ${pending.size - done} 個沒有$kind" else ""
             if (errors.isNotEmpty()) operationErrors = errors
             loadCloud()
         }
@@ -1053,20 +1081,29 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             backupInfo?.state == WorkInfo.State.RUNNING -> {
                 notice = "正在備份，請等備份完成或取消後再${verb}資料夾"; return
             }
+            cloudWorkRunning() -> return
         }
         withAccounts {
             selected = emptySet()
             AppLog.folder(source); AppLog.folder(destination)
-            notice = "${verb}雲端資料夾中：${source.substringAfterLast('/')}"
+            var stopped = false
             val errors = mutableListOf<String>()
-            withContext(Dispatchers.IO) {
+            withCloudWork(verb) {
                 val accounts = CloudDrive.accounts(context)
                 // The folder can be spread over accounts: all must be connected first.
                 accounts.forEach { CloudDrive.tokenBlocking(context, it) }
-                accounts.forEach { account ->
+                val folderName = source.substringAfterLast('/')
+                for ((index, account) in accounts.withIndex()) {
+                    if (cloudStop) { stopped = true; break }
+                    // Drive moves a folder in one step, so the accounts are what is counted.
+                    cloudWork = CloudWork(verb, index, accounts.size, "$folderName（逐一處理帳號）")
                     try {
                         errors += CloudDrive.authed(context, account) {
-                            CloudDrive.moveFolder(it, account, source, destination)
+                            CloudDrive.moveFolder(it, account, source, destination) { done, total, name ->
+                                cloudWork = CloudWork(verb, done, total, name)
+                                if (cloudStop) stopped = true
+                                !cloudStop
+                            }
                         }
                     } catch (e: Exception) {
                         AppLog.e("Cloud", "${verb}雲端資料夾 ${AppLog.folder(source)} → ${AppLog.folder(destination)} 失敗（$account）", e)
@@ -1074,7 +1111,10 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                     }
                 }
             }
-            if (errors.isEmpty()) {
+            if (stopped) {
+                notice = "已停止${verb}資料夾，再${verb}一次會接著處理剩下的"
+                if (errors.isNotEmpty()) operationErrors = errors
+            } else if (errors.isEmpty()) {
                 if (FolderNavigation.isInside(cloudFolder, source))
                     cloudFolder = FolderNavigation.rebase(cloudFolder, source, destination)
                 notice = if (renaming) "已將雲端資料夾改名為：${destination.substringAfterLast('/')}"
@@ -1091,6 +1131,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         if (parent.isNotEmpty() && FolderNavigation.isInside(parent, source)) {
             notice = "不能把資料夾複製到它自己裡面"; return
         }
+        if (cloudWorkRunning()) return
         val plain = FolderNavigation.normalize("$parent/${source.substringAfterLast('/')}")
         val samePlace = plain == source
         // Next to the original the copy needs its own name; elsewhere a folder
@@ -1104,7 +1145,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         withAccounts {
             selected = emptySet()
             val errors = mutableListOf<String>()
-            val full = withContext(Dispatchers.IO) {
+            val full = withCloudWork("複製") {
                 val accounts = CloudDrive.accounts(context)
                 accounts.forEach { CloudDrive.tokenBlocking(context, it) }
                 val present = cloudMedia.filter { FolderNavigation.isInside(it.relativePath, destination) }
@@ -1118,19 +1159,24 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                         CloudDrive.authed(context, account) { CloudDrive.quota(it, account) }.usable
                 }?.let { (account, files) -> account to files.sumOf { it.size } }
             }
+            if (cloudStop) { notice = "已停止複製資料夾，沒有複製任何檔案"; return@withAccounts }
             if (full != null) {
                 notice = "空間不足，未複製：${full.first} 需要 ${readableSize(full.second)}（另保留 1 GB）"
                 return@withAccounts
             }
             AppLog.folder(source); AppLog.folder(destination)
             notice = "複製雲端資料夾中：${source.substringAfterLast('/')}（${inside.size} 個檔案），完成前請不要關閉 App"
-            withContext(Dispatchers.IO) {
-                var done = 0
-                CloudDrive.accounts(context).forEach { account ->
+            var stopped = false
+            withCloudWork("複製") {
+                var started = 0
+                for (account in CloudDrive.accounts(context)) {
+                    if (cloudStop) { stopped = true; break }
                     try {
-                        errors += CloudDrive.copyFolder(context, account, source, destination) {
-                            done++
-                            cloudStatus = "複製資料夾中 $done/${maxOf(done, inside.size)}"
+                        errors += CloudDrive.copyFolder(context, account, source, destination) { name ->
+                            cloudWork = CloudWork("複製", started, maxOf(started + 1, inside.size), name)
+                            started++
+                            if (cloudStop) stopped = true
+                            !cloudStop
                         }
                     } catch (e: Exception) {
                         AppLog.e("Cloud", "複製雲端資料夾 ${AppLog.folder(source)} → ${AppLog.folder(destination)} 失敗（$account）", e)
@@ -1138,7 +1184,11 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                     }
                 }
             }
-            if (errors.isEmpty()) notice = "已複製雲端資料夾到：$destination"
+            if (stopped) {
+                notice = if (samePlace) "已停止複製資料夾，已複製的留在：$destination"
+                    else "已停止複製資料夾，再複製一次會略過已完成的"
+                if (errors.isNotEmpty()) operationErrors = errors
+            } else if (errors.isEmpty()) notice = "已複製雲端資料夾到：$destination"
             else {
                 notice = if (samePlace) "資料夾沒有全部複製完成：$destination"
                     else "資料夾沒有全部複製完成，再複製一次會略過已完成的"
@@ -1532,6 +1582,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             onCloudConnect = { loadCloud() },
             transferLines = listOfNotNull(uploadLine?.let { Triple("上傳", it.first, it.second) },
                 downloadLine?.let { Triple("下載", it.first, it.second) },
+                cloudWork?.let { Triple("雲端${it.kind}", it.text(cloudStop), it.fraction) },
                 DuplicateRun.check?.takeIf { !DuplicateRun.open }?.let { check ->
                     val found = check.found
                     Triple("檢查重複", when {
@@ -1547,6 +1598,11 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 if (kind == "檢查重複") {
                     if (DuplicateRun.check?.running == true) notice = "已取消檢查重複影片"
                     DuplicateRun.close(context)
+                    return@cancel
+                }
+                if (kind.startsWith("雲端")) {
+                    AppLog.i("Cloud", "使用者停止$kind")
+                    cloudStop = true
                     return@cancel
                 }
                 if (kind == "上傳") CloudBackupWorker.cancel(context) else CloudRestoreWorker.cancel(context)
@@ -1895,11 +1951,12 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                     cloudTrashItems = emptyList()
                     val trashFolder = cloudTrashFolder
                     cloudTrashFolder = null
-                    withCloud {
+                    if (!cloudWorkRunning()) withCloud {
                         var removed = 0
+                        var stopped = false
                         val errors = mutableListOf<String>()
                         var folderKept = false
-                        withContext(Dispatchers.IO) {
+                        withCloudWork("刪除") {
                             // Tokens first (outside runCatching) so consent can be asked.
                             val tokens = (items.mapNotNull { it.cloudAccount } +
                                 CloudDrive.accounts(context)).distinct()
@@ -1912,7 +1969,9 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                                         "${FolderNavigation.normalize(it.relativePath)}/".startsWith("$trashFolder/") })
                                     throw java.io.IOException("無法確認資料夾是空的，未刪除，請重新整理後再試")
                             }
-                            items.forEach { item ->
+                            for ((index, item) in items.withIndex()) {
+                                if (cloudStop) { stopped = true; break }
+                                cloudWork = CloudWork("刪除", index, items.size, item.name)
                                 runCatching {
                                     CloudDrive.authed(context, item.cloudAccount ?: CloudDrive.accounts(context).first()) {
                                         CloudDrive.trash(it, item)
@@ -1921,7 +1980,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                                     .onSuccess { removed++ }
                                     .onFailure { errors += "${item.name}：${it.message}" }
                             }
-                            if (trashFolder != null && errors.isEmpty()) runCatching {
+                            if (trashFolder != null && errors.isEmpty() && !stopped) runCatching {
                                 // The shown list may be old (another phone, a backup since then):
                                 // the folder goes only when nothing else is in it.
                                 val gone = items.map { it.key }.toSet()
@@ -1937,6 +1996,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                         selected = emptySet()
                         notice = (if (items.isEmpty()) "已刪除空的雲端資料夾" else "已從雲端刪除 $removed 個") +
                             (if (errors.isNotEmpty()) "，失敗 ${errors.size} 個" else "") +
+                            (if (stopped) "，已停止，其餘 ${items.size - removed - errors.size} 個保留" else "") +
                             if (folderKept) "；資料夾裡還有其他檔案或無法確認，已保留" else ""
                         if (errors.isNotEmpty()) operationErrors = errors
                         loadCloud()

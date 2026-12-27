@@ -240,6 +240,17 @@ class BackupStateTest {
         assertTrue(!PlayerMath.endsTooEarly(java.net.SocketException("Connection reset")))
     }
 
+    @Test fun showsTheProgressOfCloudWork() {
+        val work = CloudWork("移動", 2, 8, "a.mp4")
+        org.junit.Assert.assertEquals("雲端移動 3/8 · a.mp4", work.text(false))
+        org.junit.Assert.assertEquals(0.25f, work.fraction, 0.001f)
+        org.junit.Assert.assertTrue(work.text(true).startsWith("正在停止"))
+        // Preparing, or a single file: no made-up percentage.
+        org.junit.Assert.assertEquals("雲端刪除 準備中…", CloudWork("刪除").text(false))
+        org.junit.Assert.assertEquals(-1f, CloudWork("移動", 0, 1, "a").fraction, 0f)
+        org.junit.Assert.assertEquals("雲端複製 8/8", CloudWork("複製", 8, 8).text(false))
+    }
+
     @Test fun loadsAheadInTheDirectionOfTheSwipe() {
         org.junit.Assert.assertEquals(listOf(6, 4, 7, 8), PlayerMath.preloadOrder(5, 1, false))
         org.junit.Assert.assertEquals(listOf(4, 6, 3, 2), PlayerMath.preloadOrder(5, -1, false))
