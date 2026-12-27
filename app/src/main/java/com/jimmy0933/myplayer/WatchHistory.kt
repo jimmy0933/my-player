@@ -76,6 +76,8 @@ internal object WatchHistorySync {
     private const val NAME = "MyPlayer-觀看紀錄.json"
     /** Checksum of the file in Drive that this phone's history already includes. */
     const val SEEN = "main_account_history_seen"
+    /** As in [MainAccount]: a write whose answer has not arrived. */
+    const val SENDING = "main_account_history_sending"
     private const val PLAYED = "played_video_keys"
     private const val LAST = "last_played_video_key"
     private const val POSITION = "resume_position_"
@@ -127,23 +129,30 @@ internal object WatchHistorySync {
         val (here, rest) = all.resolve(files(gallery))
         // Everything first, so that a stop in between loses nothing.
         if (all != waited) write(context, all)
+        var added = false
         if (!here.isEmpty) {
             val prefs = prefs(context)
             val played = prefs.getStringSet(PLAYED, emptySet()).orEmpty().toSet()
             prefs.edit().apply {
-                putStringSet(PLAYED, played + here.played)
+                if (!played.containsAll(here.played)) { putStringSet(PLAYED, played + here.played); added = true }
                 // Played here and without a position: watched to the end.
                 here.positions.forEach { (key, at) ->
-                    if (key !in played && !prefs.contains(POSITION + key)) putLong(POSITION + key, at)
+                    if (key !in played && !prefs.contains(POSITION + key)) {
+                        putLong(POSITION + key, at)
+                        added = true
+                    }
                 }
                 here.folders.forEach { (folder, key) ->
-                    if (!prefs.contains(FolderMemory.PREFIX + folder)) putString(FolderMemory.PREFIX + folder, key)
+                    if (!prefs.contains(FolderMemory.PREFIX + folder)) {
+                        putString(FolderMemory.PREFIX + folder, key)
+                        added = true
+                    }
                 }
-                if (!prefs.contains(LAST)) here.last?.let { putString(LAST, it) }
+                if (!prefs.contains(LAST)) here.last?.let { putString(LAST, it); added = true }
             }.commit()
         }
         if (rest != all) write(context, rest)
-        return !here.isEmpty
+        return added
     }
 
     /**
@@ -155,11 +164,12 @@ internal object WatchHistorySync {
         val email = MainAccount.email(context) ?: return false
         val before = collect(context, gallery) ?: return false
         val seen = prefs(context).getString(SEEN, null)
-        if (seen != null && MainAccount.md5(before.toJson()) == seen) return false
+        val sending = prefs(context).getString(SENDING, null)
+        if (seen != null && sending == null && MainAccount.md5(before.toJson()) == seen) return false
         var added = false
         CloudDrive.authed(context, email) { token ->
             val remote = CloudDrive.findSettings(token, NAME)
-            if (remote != null && remote.second != seen) {
+            if (remote != null && remote.second != seen && remote.second != sending) {
                 val history = WatchHistory.parse(CloudDrive.readSettings(token, remote.first))
                 added = merge(context, gallery, history) || added
             }
@@ -167,10 +177,11 @@ internal object WatchHistorySync {
             val mine = MainAccount.md5(text)
             if (remote?.second != mine) {
                 if (before.isEmpty && remote == null) return@authed
+                prefs(context).edit().putString(SEEN, remote?.second).putString(SENDING, mine).commit()
                 CloudDrive.writeSettings(token, remote?.first, text, NAME)
                 AppLog.i("Settings", "觀看紀錄已存到主帳號（${text.length} 字）")
             }
-            if (MainAccount.email(context) == email) prefs(context).edit().putString(SEEN, mine).apply()
+            if (MainAccount.email(context) == email) prefs(context).edit().putString(SEEN, mine).remove(SENDING).apply()
         }
         if (added) AppLog.i("Settings", "已從主帳號帶回觀看紀錄")
         return added

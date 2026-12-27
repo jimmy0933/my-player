@@ -766,7 +766,11 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             showSettings = false
             showCloudAccounts = false
             val missing = absent.size
-            AppLog.i("Settings", "已匯入設定：${saved.accounts.size} 個帳號，收藏 ${keys.size} 個，找不到 $missing 個")
+            AppLog.i("Settings", "已匯入設定（來源：${when {
+                offer.cloud != null -> "主帳號雲端"
+                offer.usualPlace -> "手機 ${SettingsFile.PLACE}"
+                else -> "自選檔案"
+            }}）：${saved.accounts.size} 個帳號，收藏 ${keys.size} 個，找不到 $missing 個")
             tell("已匯入設定：${saved.accounts.size} 個帳號" +
                 if (missing > 0) "，$missing 個收藏會在檔案回到手機後恢復" else "")
             // From here the file follows this phone; the imported one stays beside it.

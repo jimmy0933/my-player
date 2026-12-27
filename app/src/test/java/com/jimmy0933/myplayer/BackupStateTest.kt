@@ -206,6 +206,9 @@ class BackupStateTest {
         assertTrue(MainAccount.mayReplace("mine", "old", "mine"))
         assertTrue(!MainAccount.mayReplace("other", "old", "mine"))
         assertTrue(!MainAccount.mayReplace("other", null, "mine"))
+        // Sent before the network dropped, then changed again: still this phone's.
+        assertTrue(MainAccount.mayReplace("sent", "old", "mine", sending = "sent"))
+        assertTrue(!MainAccount.mayReplace("other", "old", "mine", sending = "sent"))
         org.junit.Assert.assertEquals("900150983cd24fb0d6963f7d28e17f72", MainAccount.md5("abc"))
         val part = "Content-Type: application/json; charset=UTF-8\r\n\r\n"
         org.junit.Assert.assertEquals("--b\r\n${part}{m}\r\n--b\r\n${part}{t}\r\n--b--\r\n",

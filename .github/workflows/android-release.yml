@@ -225,7 +225,14 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · duplicate check in the background
+          # My Player v$VERSION · main account: no false "changed by another phone"
+
+          - Settings that reached Google while the network dropped are recognized as this phone's
+            own, instead of asking which copy to use.
+          - The log names where settings were restored from, and reports a returned watch history
+            only when something was added.
+
+          ## v1.1.79 · duplicate check in the background
 
           - The check for duplicate videos goes on after closing its window or leaving the app,
             with its progress in a notification and above the gallery, and tells when it is done.
