@@ -234,16 +234,6 @@ class BackupStateTest {
         assertTrue(savedSettings.favoriteKeys(emptyList()).single().startsWith("https://"))
     }
 
-    @Test fun acceptsOnlyMediaOfTheOtherSide() {
-        assertTrue(OtherSpace.fromOtherSide("content", "0@media"))
-        assertTrue(OtherSpace.fromOtherSide("content", "10@media"))
-        assertTrue(!OtherSpace.fromOtherSide("content", "media"))
-        assertTrue(!OtherSpace.fromOtherSide("content", "0@media.evil"))
-        assertTrue(!OtherSpace.fromOtherSide("file", null))
-        assertTrue(OtherSpace.isForwarder("android", "com.android.internal.app.ForwardIntentToManagedProfile"))
-        assertTrue(!OtherSpace.isForwarder("com.other", "x.ForwardIntentToParent"))
-    }
-
     @Test fun renewsARejectedTokenOnce() {
         val tokens = ArrayDeque(listOf("old", "new", "never"))
         val forgotten = mutableListOf<String>()

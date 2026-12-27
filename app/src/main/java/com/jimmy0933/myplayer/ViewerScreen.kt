@@ -60,8 +60,6 @@ fun ViewerScreen(
     media: LocalMedia,
     onBack: () -> Unit,
     onChange: (Int) -> Boolean,
-    otherSpaceAction: String? = null,
-    onOtherSpace: () -> Unit = {},
     onRepairMp4: () -> Unit,
     resumePositionMs: Long,
     onVideoStarted: () -> Unit,
@@ -562,14 +560,6 @@ fun ViewerScreen(
                             onClick = {
                                 previewMenuOpen = false
                                 showDetails = true
-                            }
-                        )
-                        if (otherSpaceAction != null) DropdownMenuItem(
-                            text = { Text(otherSpaceAction) },
-                            onClick = {
-                                previewMenuOpen = false
-                                player?.pause()
-                                onOtherSpace()
                             }
                         )
                         DropdownMenuItem(

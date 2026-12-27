@@ -1224,44 +1224,6 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         deleteQueue = items.distinctBy { it.key }
     }
 
-    var otherSpaceProblem by remember { mutableStateOf<String?>(null) }
-    // Files that My Player on the other side of the phone has stored completely are deleted here.
-    val otherSpaceAction = remember { OtherSpace.action(OtherSpace.inside(context)) }
-    val otherSpaceLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()) { result ->
-        val received = result.data?.getStringArrayExtra(OtherSpace.RECEIVED)?.toSet().orEmpty()
-        val error = result.data?.getStringExtra(OtherSpace.ERROR).orEmpty()
-        AppLog.i("OtherSpace", "另一邊已收到 ${received.size} 個" + if (error.isBlank()) "" else "；$error")
-        if (received.isEmpty()) notice = "沒有移動任何檔案，原檔都還在" +
-            if (error.isBlank()) "" else "\n$error"
-        else scope.launch {
-            val current = MediaLibrary.load(context)
-            gallery = current
-            notice = "另一邊已收到 ${received.size} 個，接著刪除這邊的原檔" +
-                if (error.isBlank()) "" else "\n其餘沒有移動：$error"
-            requestDelete(current.filter { it.key in received })
-        }
-    }
-    fun moveToOtherSpace(items: List<LocalMedia>) {
-        if (items.isEmpty()) return
-        if (items.size > OtherSpace.MAX_ITEMS) {
-            notice = "一次最多移 ${OtherSpace.MAX_ITEMS} 個，請分批選取"; return
-        }
-        val intent = OtherSpace.handOver(context, items)
-        if (intent == null) {
-            otherSpaceProblem = OtherSpace.problem(context)
-            AppLog.w("OtherSpace", "找不到另一邊的 My Player")
-            return
-        }
-        AppLog.i("OtherSpace", "$otherSpaceAction：${items.size} 個（${intent.action}）")
-        try {
-            otherSpaceLauncher.launch(intent)
-        } catch (e: RuntimeException) {
-            AppLog.w("OtherSpace", "無法交給另一邊", e)
-            notice = "無法交給另一邊：${e.message ?: e.javaClass.simpleName}"
-        }
-    }
-
     val deleteLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()) { result ->
         val justRequested = activeDelete
@@ -1471,9 +1433,6 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                             } else false
                         }
                     },
-                    otherSpaceAction = otherSpaceAction.takeUnless {
-                        CloudDrive.isCloud(displayed) || openedExternally },
-                    onOtherSpace = { moveToOtherSpace(listOf(displayed)) },
                     onRepairMp4 = {
                         if (CloudDrive.isCloud(displayed)) notice = "雲端備份無法修復，請對本機原檔操作"
                         else showRepairPrompt = displayed
@@ -1657,7 +1616,6 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                         else checkBackup("目前列表", visible)
                         return@GalleryScreen
                     }
-                    "另一邊" -> { moveToOtherSpace(gallery.filter { it.key in selected }); return@GalleryScreen }
                     "備份列表" -> { startBackup(visible); return@GalleryScreen }
                 }
                 operation = kind
@@ -1665,17 +1623,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 if (kind == "刪除") requestDelete(operationItems)
                 else showFolderPicker = true
             },
-            otherSpaceAction = otherSpaceAction,
             onOpenSettings = { showSettings = true }
-        )
-    }
-
-    otherSpaceProblem?.let { problem ->
-        AlertDialog(
-            onDismissRequest = { otherSpaceProblem = null },
-            title = { Text("還不能$otherSpaceAction") },
-            text = { Text(problem) },
-            confirmButton = { TextButton(onClick = { otherSpaceProblem = null }) { Text("知道了") } }
         )
     }
 
