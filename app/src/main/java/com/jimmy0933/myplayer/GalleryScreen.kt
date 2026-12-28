@@ -477,7 +477,7 @@ fun GalleryScreen(
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)
                     .clip(RoundedCornerShape(10.dp)).background(UiColors.Panel)
-                    .clickable(enabled = kind == "檢查重複") { onTransferClick(kind) }
+                    .clickable(enabled = kind == "檢查重複" || CloudWorkRun.needsAuth && kind.startsWith("雲端")) { onTransferClick(kind) }
                     .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {

@@ -37,14 +37,14 @@ class CloudRestoreWorker(context: Context, params: WorkerParameters) :
         /** Minimum time between progress updates (notification + WorkManager). */
         const val PROGRESS_INTERVAL_MS = 500L
 
-        private fun encode(media: LocalMedia): String = JSONObject()
+        internal fun encode(media: LocalMedia): String = JSONObject()
             .put("uri", media.uri.toString()).put("name", media.name).put("mime", media.mime)
             .put("size", media.size).put("path", media.relativePath)
             .put("video", media.isVideo).put("date", media.dateAdded)
             .put("duration", media.durationMs)
             .put("account", media.cloudAccount ?: "").toString()
 
-        private fun decode(raw: String): LocalMedia? = runCatching {
+        internal fun decode(raw: String): LocalMedia? = runCatching {
             val json = JSONObject(raw)
             val uri = Uri.parse(json.getString("uri"))
             LocalMedia(

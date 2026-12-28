@@ -495,12 +495,22 @@ object CloudDrive {
                     authed(context, account) { copy(it, item, target, path, name) }
                     there += name to item.size
                 }
+            } catch (e: CloudAuthRequired) {
+                throw e
             } catch (e: Exception) {
                 AppLog.e("Cloud", "複製雲端檔案失敗：${AppLog.file(item.name)}", e)
                 errors += "${item.name}：${e.message ?: e.javaClass.simpleName}"
             }
         }
         return errors
+    }
+
+    /** True if folder [folderId] holds a file with this name and size. */
+    fun holds(token: String, folderId: String, name: String, size: Long): Boolean {
+        val query = "name = '${quoteName(name)}' and '$folderId' in parents and trashed = false"
+        val files = jsonRequest("$API/files?q=${q(query)}&fields=files(size)", "GET", token, null)
+            .optJSONArray("files") ?: return false
+        return (0 until files.length()).any { files.getJSONObject(it).optString("size").toLongOrNull() == size }
     }
 
     /** Copies a backup inside its own account; Google copies it, nothing is downloaded. */

@@ -249,6 +249,10 @@ class BackupStateTest {
         org.junit.Assert.assertEquals("雲端刪除 準備中…", CloudWork("刪除").text(false))
         org.junit.Assert.assertEquals(-1f, CloudWork("移動", 0, 1, "a").fraction, 0f)
         org.junit.Assert.assertEquals("雲端複製 8/8", CloudWork("複製", 8, 8).text(false))
+        org.junit.Assert.assertEquals("雲端移動 等待網路", work.text(false, "等待網路"))
+        org.junit.Assert.assertEquals("雲端移動完成：成功 7 個，失敗 1 個", CloudWork.summary("移動", 8, 8, 1))
+        org.junit.Assert.assertEquals("已停止雲端移動：成功 3 個，失敗 0 個，其餘 5 個沒有移動",
+            CloudWork.summary("移動", 8, 3, 0))
     }
 
     @Test fun loadsAheadInTheDirectionOfTheSwipe() {

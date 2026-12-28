@@ -225,7 +225,12 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · progress while moving cloud files
+          # My Player v$VERSION · cloud moves run in the background
+
+          - Moving, copying, renaming and deleting in the cloud goes on when the app is left, with a notification showing the progress. Stop it there or with the X on the bar.
+          - After a lost network, or when Android closes the app, it continues with the files that are left.
+
+          ## v1.1.87 · progress while moving cloud files
 
           - Moving, copying, renaming and deleting in the cloud shows a progress bar with the count and the current file, on every tab.
           - The X on the bar stops after the current file; what is already done stays.
