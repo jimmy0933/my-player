@@ -90,6 +90,17 @@ class FolderNavigationTest {
     }
 
     @Test
+    fun copyIsFoundUnderItsNumberedName() {
+        val present = setOf("a.mp4" to 5L, "a (1).mp4" to 7L, "b (1).mp4" to 9L)
+        org.junit.Assert.assertTrue(FolderNavigation.hasCopy("a.mp4", 5, present))
+        // A different "a.mp4" was there first, so the copy got a number.
+        org.junit.Assert.assertTrue(FolderNavigation.hasCopy("a.mp4", 7, present))
+        org.junit.Assert.assertFalse(FolderNavigation.hasCopy("a.mp4", 8, present))
+        // "b.mp4" itself is free: "b (1).mp4" is another file.
+        org.junit.Assert.assertFalse(FolderNavigation.hasCopy("b.mp4", 9, present))
+    }
+
+    @Test
     fun freeNameKeepsExtension() {
         val taken = setOf("a.mp4", "a (1).mp4", "noext")
         org.junit.Assert.assertEquals("b.mp4", FolderNavigation.freeName("b.mp4", taken))

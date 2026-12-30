@@ -273,6 +273,10 @@ object MediaOperations {
                             val mime = format.getString(android.media.MediaFormat.KEY_MIME).orEmpty()
                             if (mime.startsWith("video/") || mime.startsWith("audio/")) {
                                 mapping[track] = muxer.addTrack(format)
+                                // Kept outside the picture data: without it a portrait video lies on its side.
+                                if (mime.startsWith("video/") &&
+                                    format.containsKey(android.media.MediaFormat.KEY_ROTATION))
+                                    muxer.setOrientationHint(format.getInteger(android.media.MediaFormat.KEY_ROTATION))
                                 extractor.selectTrack(track)
                             }
                         }

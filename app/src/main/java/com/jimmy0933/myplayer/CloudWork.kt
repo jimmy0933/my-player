@@ -43,7 +43,17 @@ data class CloudWork(val kind: String, val done: Int = 0, val total: Int = 0, va
  * Held by a backup and by a job that moves, renames or deletes a folder. A backup remembers
  * the folders it uploads to: one moved or deleted meanwhile would take the new files along.
  */
-internal object CloudTree { val lock = kotlinx.coroutines.sync.Mutex() }
+internal object CloudTree {
+    val lock = kotlinx.coroutines.sync.Mutex()
+    /** A folder job waits: the backup lets it go first after the current file. */
+    @Volatile var folderWaiting = false
+}
+
+/**
+ * How a whole folder went in one account: [done] files, messages of files that failed for
+ * good, and of those worth another try ([later]) because the network or Google had trouble.
+ */
+internal class FolderOutcome(val done: Int, val errors: List<String>, val later: List<String>)
 
 /**
  * What the user asked for. Either [items] go to folder [target], or (not for 刪除) the

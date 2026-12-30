@@ -302,6 +302,14 @@ object CloudDrive {
         }
     }
 
+    /** Worth another try later: the network or Google, not the file. */
+    internal fun temporary(e: Exception): Boolean = e is java.util.concurrent.TimeoutException ||
+        e is com.google.android.gms.common.api.ApiException ||
+        e is IOException && (e !is DriveHttpException || e.temporary)
+
+    /** Failures in a row after which a folder is left for a later run. */
+    private const val PAUSE_AFTER = 3
+
     private fun q(value: String) = URLEncoder.encode(value, "UTF-8")
 
     /**
@@ -414,12 +422,12 @@ object CloudDrive {
      * Moves folder [source] (path) with everything in it so that it becomes
      * [destination], in one account. Normally Drive moves the folder itself; if
      * [destination] already exists the contents are merged into it file by file.
-     * Safe to run again after a failure. Returns one message per failed file.
+     * Safe to run again after a failure, which then handles what is left.
      * [onFile] (done, total, name) is called before each file moved one by one;
      * false stops there.
      */
-    fun moveFolder(token: String, account: String, source: String, destination: String,
-                   onFile: (Int, Int, String) -> Boolean): List<String> {
+    internal fun moveFolder(token: String, account: String, source: String, destination: String,
+                            onFile: (Int, Int, String) -> Boolean): FolderOutcome {
         val root = folderId(token)
         val before = listFiles(token, account)
         val sourceIds = before.folderIds.filterValues { it == source }.keys
@@ -439,22 +447,27 @@ object CloudDrive {
         val taken = before.items.groupBy({ FolderNavigation.normalize(it.relativePath) }, { it.name })
             .mapValues { it.value.toMutableSet() }.toMutableMap()
         val errors = mutableListOf<String>()
+        val later = mutableListOf<String>()
+        var done = 0
+        var inARow = 0
         for ((index, item) in rest.withIndex()) {
-            if (!onFile(index, rest.size, item.name)) return errors
+            if (!onFile(index, rest.size, item.name)) return FolderOutcome(done, errors, later)
+            if (inARow >= PAUSE_AFTER) { later += "其餘 ${rest.size - index} 個還沒處理"; break }
             try {
                 val path = FolderNavigation.rebase(item.relativePath, source, destination)
                 val names = taken.getOrPut(path) { mutableSetOf() }
                 val name = FolderNavigation.freeName(item.name, names)
                 move(token, item, ensurePath(token, root, path, cache), path, name)
                 names += name
-            } catch (e: DriveHttpException) {
-                if (e.code == 401) throw e // new token, then the whole move runs again
-                errors += "${item.name}：${e.message}"
+                done++
+                inARow = 0
             } catch (e: IOException) {
-                errors += "${item.name}：${e.message ?: e.javaClass.simpleName}"
+                if (e is DriveHttpException && e.code == 401) throw e // new token, then the whole move runs again
+                AppLog.w("Cloud", "移動雲端檔案失敗：${AppLog.file(item.name)}", e)
+                (if (temporary(e)) later.also { inARow++ } else errors) += "${item.name}：${e.message ?: e.javaClass.simpleName}"
             }
         }
-        if (merge && errors.isEmpty()) {
+        if (merge && errors.isEmpty() && later.isEmpty()) {
             before.folders.filter { FolderNavigation.isInside(it, source) }.forEach {
                 ensurePath(token, root, FolderNavigation.rebase(it, source, destination), cache)
             }
@@ -464,17 +477,17 @@ object CloudDrive {
                     jsonRequest("$API/files/$it?fields=id", "PATCH", token, JSONObject().put("trashed", true))
                 }
         }
-        return errors
+        return FolderOutcome(done, errors, later)
     }
 
     /**
      * Copies folder [source] (path) with its files and subfolders to [destination]
      * in one account. Files the destination already has (same name and size) are
-     * skipped, so running it again only copies what is missing. Returns one
-     * message per failed file; [onFile] is called before each file, false stops there.
+     * skipped, so running it again only copies what is missing.
+     * [onFile] is called before each file, false stops there.
      */
-    fun copyFolder(context: Context, account: String, source: String, destination: String,
-                   onFile: (String) -> Boolean): List<String> {
+    internal fun copyFolder(context: Context, account: String, source: String, destination: String,
+                            onFile: (String) -> Boolean): FolderOutcome {
         val before = authed(context, account) { listFiles(it, account) }
         val root = authed(context, account) { folderId(it) }
         val cache = mutableMapOf<String, String>()
@@ -484,25 +497,32 @@ object CloudDrive {
         val present = before.items.groupBy { FolderNavigation.normalize(it.relativePath) }
             .mapValues { (_, files) -> files.map { it.name to it.size }.toMutableSet() }.toMutableMap()
         val errors = mutableListOf<String>()
-        for (item in before.items.filter { FolderNavigation.isInside(it.relativePath, source) }) {
-            if (!onFile(item.name)) return errors
+        val later = mutableListOf<String>()
+        var done = 0
+        var inARow = 0
+        val inside = before.items.filter { FolderNavigation.isInside(it.relativePath, source) }
+        for ((index, item) in inside.withIndex()) {
+            if (!onFile(item.name)) return FolderOutcome(done, errors, later)
+            if (inARow >= PAUSE_AFTER) { later += "其餘 ${inside.size - index} 個還沒處理"; break }
             try {
                 val path = FolderNavigation.rebase(item.relativePath, source, destination)
                 val there = present.getOrPut(path) { mutableSetOf() }
-                if (item.name to item.size !in there) {
+                if (!FolderNavigation.hasCopy(item.name, item.size, there)) {
                     val name = FolderNavigation.freeName(item.name, there.map { it.first }.toSet())
                     val target = folder(path)
                     authed(context, account) { copy(it, item, target, path, name) }
                     there += name to item.size
+                    done++
+                    inARow = 0
                 }
             } catch (e: CloudAuthRequired) {
                 throw e
             } catch (e: Exception) {
                 AppLog.e("Cloud", "複製雲端檔案失敗：${AppLog.file(item.name)}", e)
-                errors += "${item.name}：${e.message ?: e.javaClass.simpleName}"
+                (if (temporary(e)) later.also { inARow++ } else errors) += "${item.name}：${e.message ?: e.javaClass.simpleName}"
             }
         }
-        return errors
+        return FolderOutcome(done, errors, later)
     }
 
     /** True if folder [folderId] holds a file with this name and size. */
@@ -1305,7 +1325,7 @@ object CloudDrive {
     fun newPlayer(context: Context, media: LocalMedia): ViewerPlayer {
         if (!isCloud(media)) {
             val load = StandbyLoadControl(androidx.media3.exoplayer.DefaultLoadControl())
-            return ViewerPlayer(ExoPlayer.Builder(context).setLoadControl(load).build(), load)
+            return ViewerPlayer(ExoPlayer.Builder(context).setLoadControl(load).sharingSound().build(), load)
         }
         // Not the shared client: requests sharing one connection also share its receive window,
         // so a paused video with a full buffer would hold up everything else.
@@ -1329,6 +1349,17 @@ object CloudDrive {
                 // Retry a failed network read several times before reporting an error.
                 .setLoadErrorHandlingPolicy(StreamErrors))
             .setLoadControl(load)
-            .build(), load)
+            .sharingSound().build(), load)
     }
+
+    /**
+     * Other apps' music stops when a video starts, a call or another app's sound pauses the
+     * video, and so does unplugging or disconnecting the headphones.
+     */
+    @OptIn(UnstableApi::class)
+    private fun ExoPlayer.Builder.sharingSound() = setAudioAttributes(
+        androidx.media3.common.AudioAttributes.Builder()
+            .setUsage(androidx.media3.common.C.USAGE_MEDIA)
+            .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
+        .setHandleAudioBecomingNoisy(true)
 }

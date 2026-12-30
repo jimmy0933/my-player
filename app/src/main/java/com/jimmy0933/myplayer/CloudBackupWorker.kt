@@ -127,8 +127,33 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
                 AppLog.i(javaClass.simpleName, "雲端資料夾正在整理，完成後開始備份")
                 runCatching { setForeground(notification("等雲端資料夾整理完成…", -1)) }
             }
-            CloudTree.lock.withLock { backUp() }
-        } finally { active = false }
+            CloudTree.lock.lock()
+            treeHeld = true
+            backUp()
+        } finally {
+            releaseTree()
+            active = false
+        }
+    }
+
+    /** This run holds [CloudTree.lock]. */
+    private var treeHeld = false
+    private fun releaseTree() {
+        if (treeHeld) { treeHeld = false; CloudTree.lock.unlock() }
+    }
+
+    /** Between two files: a folder job that waits goes first, instead of after the whole backup. */
+    private suspend fun letFolderJobGoFirst(slots: List<Slot>) {
+        if (!CloudTree.folderWaiting) return
+        AppLog.i(javaClass.simpleName, "先讓雲端資料夾整理，完成後繼續備份")
+        runCatching { setForeground(notification("等雲端資料夾整理完成…", -1)) }
+        releaseTree()
+        while (CloudTree.folderWaiting) delay(100)
+        CloudTree.lock.lock()
+        treeHeld = true
+        // Folders may have moved or be gone: look them up again.
+        slots.forEach { it.folders.clear() }
+        AppLog.i(javaClass.simpleName, "雲端資料夾整理完成，繼續備份")
     }
 
     /** The queue, saved upload sessions and the file list in Drive let any run continue the last. */
@@ -223,6 +248,7 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
         for ((index, item) in items.withIndex()) {
             // Several network failures in a row: stop and let the system retry later.
             if (isStopped || inARow >= 3) break
+            letFolderJobGoFirst(slots)
             if (BackupIndex.local(item) !in backedUp) {
                 try {
                     // First account (in order) with room; on "storage full" from

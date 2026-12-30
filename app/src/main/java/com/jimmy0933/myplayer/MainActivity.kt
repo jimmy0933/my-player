@@ -1081,10 +1081,6 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             FolderNavigation.isInside(parent, source) && parent.isNotEmpty() -> {
                 notice = "不能把資料夾移到它自己裡面"; return
             }
-            // A running upload already chose its Drive folders and would follow the old one.
-            backupInfo?.state == WorkInfo.State.RUNNING -> {
-                notice = "正在備份，請等備份完成或取消後再${verb}資料夾"; return
-            }
         }
         AppLog.folder(source); AppLog.folder(destination)
         startCloudWork(CloudJob(verb, source = source, target = destination))
@@ -1544,9 +1540,6 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                     kind == "下載" -> downloadCloudFolder(path)
                     kind == "改名" -> cloudFolderRename = path
                     kind == "移動" || kind == "複製" -> cloudFolderMove = kind to path
-                    // Its next uploads would land in the deleted folder and vanish with it.
-                    browserMode == "雲端" && backupInfo?.state == WorkInfo.State.RUNNING ->
-                        notice = "正在備份，請等備份完成或取消後再刪除資料夾"
                     browserMode == "雲端" -> {
                         cloudTrashFolder = path
                         cloudTrashItems = cloudMedia.filter(::inside)

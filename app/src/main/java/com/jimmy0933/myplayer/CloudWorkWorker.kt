@@ -101,10 +101,7 @@ class CloudWorkWorker(context: Context, params: WorkerParameters) : CoroutineWor
             return CloudWorkResult(CloudWork.summary(job.kind, job.items.size, steps.size, errors.size), errors)
         }
 
-        /** Worth another try later: the network or Google, not the file. */
-        private fun temporary(e: Exception) = e is java.util.concurrent.TimeoutException ||
-            e is com.google.android.gms.common.api.ApiException ||
-            e is IOException && (e !is DriveHttpException || e.temporary)
+        private fun temporary(e: Exception) = CloudDrive.temporary(e)
 
         private fun reason(e: Exception) = e.message ?: e.javaClass.simpleName
     }
@@ -179,8 +176,9 @@ class CloudWorkWorker(context: Context, params: WorkerParameters) : CoroutineWor
     /** Takes [CloudTree.lock]. False if the user stopped the job meanwhile. */
     private suspend fun waitForBackup(context: Context, job: CloudJob): Boolean {
         if (CloudTree.lock.tryLock()) return true
-        AppLog.i("CloudWork", "正在備份，完成後開始")
-        CloudWorkRun.waiting = "等備份完成後開始…"
+        AppLog.i("CloudWork", "正在備份，目前的檔案傳完後開始")
+        CloudWorkRun.waiting = "等目前的檔案備份完後開始…"
+        CloudTree.folderWaiting = true
         try {
             do {
                 if (CloudWorkRun.stopping) {
@@ -195,6 +193,8 @@ class CloudWorkWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 else CloudWorkRun.waiting = "等待網路或系統，會自動繼續…"
             }
             throw e
+        } finally {
+            CloudTree.folderWaiting = false
         }
         CloudWorkRun.waiting = ""
         return true
@@ -233,6 +233,16 @@ class CloudWorkWorker(context: Context, params: WorkerParameters) : CoroutineWor
     private var tries = 0
     private var progress = false
     private val mayRetry: Boolean get() = progress || tries < MAX_FRUITLESS
+
+    /** Adds what went wrong for good to [errors]; true if the rest is worth another run. */
+    private fun note(part: FolderOutcome, errors: MutableList<String>): Boolean {
+        if (part.done > 0) progress = true
+        errors += part.errors
+        if (part.later.isEmpty()) return false
+        if (mayRetry) return true
+        errors += part.later
+        return false
+    }
 
     /** Null from these three: not finished, stopped or to be continued later. */
     private fun files(context: Context, job: CloudJob): CloudWorkResult? {
@@ -352,12 +362,12 @@ class CloudWorkWorker(context: Context, params: WorkerParameters) : CoroutineWor
             // Drive moves a folder in one step, so the accounts are what is counted.
             show(CloudWork(verb, index, accounts.size, "${job.source.substringAfterLast('/')}（逐一處理帳號）"))
             try {
-                errors += CloudDrive.authed(context, account) {
+                if (note(CloudDrive.authed(context, account) {
                     CloudDrive.moveFolder(it, account, job.source, job.target) { done, total, name ->
                         show(CloudWork(verb, done, total, name))
                         !halted()
                     }
-                }
+                }, errors)) later = true
             } catch (e: CloudAuthRequired) {
                 throw e
             } catch (e: Exception) {
@@ -395,11 +405,11 @@ class CloudWorkWorker(context: Context, params: WorkerParameters) : CoroutineWor
         for (account in accounts) {
             if (halted()) return null
             try {
-                errors += CloudDrive.copyFolder(context, account, job.source, job.target) { name ->
+                if (note(CloudDrive.copyFolder(context, account, job.source, job.target) { name ->
                     show(CloudWork("複製", started, maxOf(started + 1, inside.size), name))
                     started++
                     !halted()
-                }
+                }, errors)) later = true
             } catch (e: CloudAuthRequired) {
                 throw e
             } catch (e: Exception) {

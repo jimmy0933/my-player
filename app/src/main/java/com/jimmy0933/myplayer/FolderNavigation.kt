@@ -104,16 +104,24 @@ object FolderNavigation {
         if (path !in taken) path
         else generateSequence(1) { it + 1 }.map { "$path ($it)" }.first { it !in taken }
 
-    /** [name], or "name (1).ext", "name (2).ext"… if it is already in [taken]. */
-    fun freeName(name: String, taken: Set<String>): String {
-        if (name !in taken) return name
+    /** "name (1).ext", "name (2).ext"… */
+    private fun numbered(name: String): Sequence<String> {
         val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
-        var n = 1
-        while (true) {
-            val candidate = "${name.substring(0, dot)} ($n)${name.substring(dot)}"
-            if (candidate !in taken) return candidate
-            n++
-        }
+        return generateSequence(1) { it + 1 }.map { "${name.substring(0, dot)} ($it)${name.substring(dot)}" }
+    }
+
+    /** [name], or "name (1).ext", "name (2).ext"… if it is already in [taken]. */
+    fun freeName(name: String, taken: Set<String>): String =
+        if (name !in taken) name else numbered(name).first { it !in taken }
+
+    /**
+     * True if [present] (name to size) already holds a copy of this file: under its own
+     * name, or as "name (1).ext" where a different file has that name.
+     */
+    fun hasCopy(name: String, size: Long, present: Set<Pair<String, Long>>): Boolean {
+        if (name to size in present) return true
+        val names = present.map { it.first }.toSet()
+        return name in names && numbered(name).takeWhile { it in names }.any { it to size in present }
     }
 
     /** [folders] are known folder paths that are listed even when they hold no media. */

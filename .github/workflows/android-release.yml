@@ -225,7 +225,14 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · steadier reconnecting, backups and cloud moves
+          # My Player v$VERSION · headphones, other sound and cloud folders
+
+          - Unplugging or disconnecting the headphones pauses the video. Music from other apps stops when a video starts, and a call pauses the video.
+          - A cloud folder can be moved, renamed or deleted during a backup: the backup finishes the current file, lets the folder go first and then continues.
+          - Copying or merging a cloud folder tries files again by itself when Google is busy or the network drops, instead of leaving them out.
+          - The seekable MP4 copy of a portrait video is no longer turned on its side.
+
+          ## v1.1.89 · steadier reconnecting, backups and cloud moves
 
           - Reconnecting several Google accounts one after the other no longer closes the app.
           - A backup and moving, renaming or deleting a cloud folder wait for each other, so new uploads cannot end up in a folder that is being removed.
