@@ -218,6 +218,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     // Actions waiting for Google's sign-in sheet. Only one sheet may be open:
     // a second launch would make Google cancel the first (status 16).
     val pendingCloudActions = remember { mutableListOf<suspend () -> Unit>() }
+    // withCloud, for the sign-in result: an action can need the next account, or fail.
+    val runWithCloud = remember { arrayOfNulls<(suspend () -> Unit) -> Unit>(1) }
     var cloudAuthOpen by remember { mutableStateOf(false) }
     // Which account the open consent sheet is for.
     var cloudAuthAccount by remember { mutableStateOf<String?>(null) }
@@ -330,7 +332,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             runCatching { CloudDrive.completeAuthorization(activity, result.data, account) }
                 .onSuccess {
                     AppLog.i("Cloud", "Google 授權成功，執行 ${actions.size} 個等待中的動作")
-                    actions.forEach { action -> scope.launch { action() } }
+                    actions.forEach { action -> runWithCloud[0]?.invoke(action) }
                     // A backup paused for this reconnect goes on by itself.
                     scope.launch(Dispatchers.IO) {
                         if (CloudBackupWorker.stalled(context)) CloudBackupWorker.resume(context)
@@ -392,6 +394,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             }
         }
     }
+    androidx.compose.runtime.SideEffect { runWithCloud[0] = { withCloud(it) } }
     // Read settings waiting for the user's yes.
     var settingsImport by remember { mutableStateOf<SettingsOffer?>(null) }
     /** After a reinstall the main account may be added as a normal one: offer what it holds. */
@@ -1405,7 +1408,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 ViewerScreen(
                     media = displayed,
                     active = index == viewerIndex,
-                    mayPrepare = resting && settledKey == viewing.getOrNull(viewerIndex)?.key && (!CloudDrive.isCloud(displayed) || displayed.key in startStored),
+                    // The pager can keep more pages than these: only the direct neighbours.
+                    mayPrepare = kotlin.math.abs(index - viewerIndex) <= 1 && resting && settledKey == viewing.getOrNull(viewerIndex)?.key && (!CloudDrive.isCloud(displayed) || displayed.key in startStored),
                     onBack = { closeViewer() },
                     onDrag = { pixels ->
                         settling[0]?.cancel()

@@ -22,6 +22,13 @@ data class CloudWork(val kind: String, val done: Int = 0, val total: Int = 0, va
     val fraction: Float get() = if (total <= 1) -1f else (done.toFloat() / total).coerceIn(0f, 1f)
 
     companion object {
+        /**
+         * Runs in a row that got nowhere, after one more: [progress] = it finished a file,
+         * [stopped] = Android or a lost network ended it, which says nothing about the files.
+         */
+        fun fruitless(before: Int, progress: Boolean, stopped: Boolean): Int =
+            if (progress) 0 else if (stopped) before else before + 1
+
         /** The message after [done] of [total] files, [failed] of them with an error. */
         fun summary(kind: String, total: Int, done: Int, failed: Int): String {
             val left = total - done
@@ -33,6 +40,12 @@ data class CloudWork(val kind: String, val done: Int = 0, val total: Int = 0, va
 }
 
 /**
+ * Held by a backup and by a job that moves, renames or deletes a folder. A backup remembers
+ * the folders it uploads to: one moved or deleted meanwhile would take the new files along.
+ */
+internal object CloudTree { val lock = kotlinx.coroutines.sync.Mutex() }
+
+/**
  * What the user asked for. Either [items] go to folder [target], or (not for 刪除) the
  * whole folder [source] becomes [target]. For 刪除, [source] is the folder to remove too.
  */
@@ -41,6 +54,8 @@ internal data class CloudJob(
     val target: String = "", /** Names already in [target]. */ val taken: Set<String> = emptySet()
 ) {
     val wholeFolder: Boolean get() = source.isNotEmpty() && kind != "刪除"
+    /** An existing folder changes its place or goes away ([CloudTree]). */
+    val changesFolder: Boolean get() = source.isNotEmpty() && kind != "複製"
 
     /** The accounts it needs; a folder can be spread over all of them. */
     fun accounts(context: Context): List<String> {
@@ -81,6 +96,7 @@ internal object CloudWorkRun {
 
     private fun jobFile(context: Context) = File(context.filesDir, "cloud_work.json")
     private fun logFile(context: Context) = File(context.filesDir, "cloud_work.log")
+    private fun triesFile(context: Context) = File(context.filesDir, "cloud_work.tries")
     private fun resultFile(context: Context) = File(context.filesDir, "cloud_work_result.json")
 
     private fun write(file: File, json: JSONObject) {
@@ -93,6 +109,7 @@ internal object CloudWorkRun {
     @Synchronized
     fun save(context: Context, job: CloudJob) {
         logFile(context).delete()
+        triesFile(context).delete()
         resultFile(context).delete()
         write(jobFile(context), job.toJson())
     }
@@ -108,6 +125,16 @@ internal object CloudWorkRun {
     fun begun(context: Context): Boolean {
         val file = logFile(context)
         return file.exists().also { if (!it) file.createNewFile() }
+    }
+
+    /** See [CloudWork.fruitless]. */
+    @Synchronized
+    fun tries(context: Context): Int =
+        runCatching { triesFile(context).readText().trim().toInt() }.getOrDefault(0)
+
+    @Synchronized
+    fun setTries(context: Context, value: Int) {
+        runCatching { triesFile(context).writeText(value.toString()) }
     }
 
     /** Finished files by their place in the job. An entry cut off by a crash is left out. */
@@ -136,6 +163,7 @@ internal object CloudWorkRun {
             .put("errors", JSONArray(end.errors)).put("from", end.movedFrom).put("to", end.movedTo))
         jobFile(context).delete()
         logFile(context).delete()
+        triesFile(context).delete()
         result = end
         work = null
         waiting = ""

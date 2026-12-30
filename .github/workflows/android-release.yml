@@ -225,7 +225,14 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · cloud moves run in the background
+          # My Player v$VERSION · steadier reconnecting, backups and cloud moves
+
+          - Reconnecting several Google accounts one after the other no longer closes the app.
+          - A backup and moving, renaming or deleting a cloud folder wait for each other, so new uploads cannot end up in a folder that is being removed.
+          - A cloud move on an unsteady network keeps going as long as it makes progress.
+          - Only the next and previous video are set up in advance.
+
+          ## v1.1.88 · cloud moves run in the background
 
           - Moving, copying, renaming and deleting in the cloud goes on when the app is left, with a notification showing the progress. Stop it there or with the X on the bar.
           - After a lost network, or when Android closes the app, it continues with the files that are left.

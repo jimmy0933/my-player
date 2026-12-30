@@ -121,7 +121,14 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
     // when the system already starts the next one.
     override suspend fun doWork(): Result = running.withLock {
         active = true
-        try { backUp() } finally { active = false }
+        try {
+            if (CloudTree.lock.isLocked) {
+                AppLog.init(applicationContext)
+                AppLog.i(javaClass.simpleName, "雲端資料夾正在整理，完成後開始備份")
+                runCatching { setForeground(notification("等雲端資料夾整理完成…", -1)) }
+            }
+            CloudTree.lock.withLock { backUp() }
+        } finally { active = false }
     }
 
     /** The queue, saved upload sessions and the file list in Drive let any run continue the last. */

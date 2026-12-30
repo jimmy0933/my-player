@@ -255,6 +255,17 @@ class BackupStateTest {
             CloudWork.summary("移動", 8, 3, 0))
     }
 
+    @Test fun onlyRunsWithoutProgressCountAsFruitless() {
+        org.junit.Assert.assertEquals(0, CloudWork.fruitless(4, progress = true, stopped = false))
+        org.junit.Assert.assertEquals(4, CloudWork.fruitless(4, progress = false, stopped = true))
+        org.junit.Assert.assertEquals(5, CloudWork.fruitless(4, progress = false, stopped = false))
+        // Only moving, renaming or deleting a folder has to wait for a backup.
+        org.junit.Assert.assertTrue(CloudJob("刪除", source = "A").changesFolder)
+        org.junit.Assert.assertTrue(CloudJob("改名", source = "A", target = "B").changesFolder)
+        org.junit.Assert.assertFalse(CloudJob("複製", source = "A", target = "B").changesFolder)
+        org.junit.Assert.assertFalse(CloudJob("移動", target = "B").changesFolder)
+    }
+
     @Test fun loadsAheadInTheDirectionOfTheSwipe() {
         org.junit.Assert.assertEquals(listOf(6, 4, 7, 8), PlayerMath.preloadOrder(5, 1, false))
         org.junit.Assert.assertEquals(listOf(4, 6, 3, 2), PlayerMath.preloadOrder(5, -1, false))

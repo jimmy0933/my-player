@@ -18,8 +18,10 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -37,7 +39,8 @@ class CloudWorkWorker(context: Context, params: WorkerParameters) : CoroutineWor
         private const val CHANNEL = "cloud_work"
         private const val NOTIFICATION_ID = 4111
         private const val FINISHED_ID = 4112
-        private const val MAX_ATTEMPTS = 5
+        /** Runs in a row without a finished file before trouble counts as an error. */
+        private const val MAX_FRUITLESS = 5
         private val running = Mutex()
 
         /** Runs the saved job now, also when it is still waiting for its next try. */
@@ -164,11 +167,41 @@ class CloudWorkWorker(context: Context, params: WorkerParameters) : CoroutineWor
         if (CloudWorkRun.work == null) CloudWorkRun.work = CloudWork(job.kind)
         runCatching { setForeground(foreground(CloudWork(job.kind))) }
             .onFailure { AppLog.w("CloudWork", "無法以前景服務執行（離開 App 後可能被系統暫停）", it) }
-        // Not cut off in the middle: what was done has to be noted.
-        withContext(NonCancellable + Dispatchers.IO) { work(context, job) }
+        if (job.changesFolder && !waitForBackup(context, job)) return@withLock Result.success()
+        try {
+            // Not cut off in the middle: what was done has to be noted.
+            withContext(NonCancellable + Dispatchers.IO) { work(context, job) }
+        } finally {
+            if (job.changesFolder) CloudTree.lock.unlock()
+        }
+    }
+
+    /** Takes [CloudTree.lock]. False if the user stopped the job meanwhile. */
+    private suspend fun waitForBackup(context: Context, job: CloudJob): Boolean {
+        if (CloudTree.lock.tryLock()) return true
+        AppLog.i("CloudWork", "正在備份，完成後開始")
+        CloudWorkRun.waiting = "等備份完成後開始…"
+        try {
+            do {
+                if (CloudWorkRun.stopping) {
+                    withContext(NonCancellable + Dispatchers.IO) { CloudWorkRun.finish(context, stopped(context, job)) }
+                    return false
+                }
+                delay(500)
+            } while (!CloudTree.lock.tryLock())
+        } catch (e: CancellationException) {
+            withContext(NonCancellable + Dispatchers.IO) {
+                if (cancelled()) CloudWorkRun.finish(context, stopped(context, job))
+                else CloudWorkRun.waiting = "等待網路或系統，會自動繼續…"
+            }
+            throw e
+        }
+        CloudWorkRun.waiting = ""
+        return true
     }
 
     private fun work(context: Context, job: CloudJob): Result {
+        tries = CloudWorkRun.tries(context)
         val end = try {
             when {
                 job.wholeFolder && job.kind == "複製" -> copyFolder(context, job)
@@ -187,6 +220,7 @@ class CloudWorkWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 else CloudWorkResult("雲端${job.kind}失敗：${reason(e)}")
         } ?: if (CloudWorkRun.stopping || cancelled()) stopped(context, job) else null
         if (end == null) {
+            CloudWorkRun.setTries(context, CloudWork.fruitless(tries, progress, isStopped))
             AppLog.i("CloudWork", if (isStopped) "被系統中止，稍後繼續" else "連線不穩，稍後繼續")
             CloudWorkRun.waiting = "等待網路或系統，會自動繼續…"
             return Result.retry()
@@ -196,7 +230,9 @@ class CloudWorkWorker(context: Context, params: WorkerParameters) : CoroutineWor
         return Result.success()
     }
 
-    private val mayRetry: Boolean get() = runAttemptCount < MAX_ATTEMPTS
+    private var tries = 0
+    private var progress = false
+    private val mayRetry: Boolean get() = progress || tries < MAX_FRUITLESS
 
     /** Null from these three: not finished, stopped or to be continued later. */
     private fun files(context: Context, job: CloudJob): CloudWorkResult? {
@@ -208,6 +244,7 @@ class CloudWorkWorker(context: Context, params: WorkerParameters) : CoroutineWor
         fun step(index: Int, name: String, error: String?) {
             CloudWorkRun.add(context, index, CloudStep(name, error))
             steps[index] = CloudStep(name, error)
+            progress = true
         }
         // "Empty" may be out of date (another phone, an account that could not be
         // read): look again before removing the folder.
