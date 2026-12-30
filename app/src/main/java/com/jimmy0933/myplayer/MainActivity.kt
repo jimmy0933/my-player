@@ -188,6 +188,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         mutableFloatStateOf(PlayerMath.progressBottomOffsetDp(prefs.getFloat("progress_bottom_offset", 0f)))
     }
     var showPlayButton by remember { mutableStateOf(prefs.getBoolean("progress_play_button", false)) }
+    // Stays as chosen for the next videos and after a restart.
+    var muted by remember { mutableStateOf(prefs.getBoolean("player_muted", false)) }
     var progressHideDelay by remember {
         mutableIntStateOf(PlayerMath.progressHideDelaySeconds(prefs.getInt("progress_hide_delay_seconds", 5)))
     }
@@ -966,6 +968,36 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         // Last: clearing the result ends this effect.
         withContext(Dispatchers.IO) { CloudWorkRun.seen(context) }
     }
+    // Copying and moving on the phone, also what was left when Android closed the app.
+    LaunchedEffect(Unit) {
+        if (!openedExternally) withContext(Dispatchers.IO) { LocalWorkWorker.restore(context) }
+    }
+    LaunchedEffect(LocalWorkRun.result) {
+        val end = LocalWorkRun.result ?: return@LaunchedEffect
+        lifecycle.withResumed { }
+        LocalWorkWorker.clearFinished(context)
+        notice = end.message
+        if (end.errors.isNotEmpty()) operationErrors = end.errors
+        refresh()
+        // Last: clearing the result ends this effect.
+        withContext(Dispatchers.IO) { LocalWorkRun.seen(context) }
+    }
+    fun startLocalWork(job: LocalJob) {
+        LocalWorkRun.work?.let { notice = "${it.kind}還在進行，請等它完成"; return }
+        if (job.items.isEmpty()) return
+        LocalWorkRun.stopping = false
+        LocalWorkRun.waiting = ""
+        LocalWorkRun.work = LocalWork(job.kind)
+        selected = emptySet()
+        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(
+                Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        scope.launch {
+            withContext(Dispatchers.IO) { runCatching { LocalWorkRun.save(context, job) } }
+                .onSuccess { LocalWorkWorker.resume(context) }
+                .onFailure { LocalWorkRun.work = null; notice = "無法開始${job.kind}：${it.message}" }
+        }
+    }
     /** Looks for videos with identical content, in all of the cloud or on the whole phone. */
     fun findDuplicates(cloud: Boolean) {
         DuplicateRun.check?.takeIf { it.running }?.let {
@@ -1462,6 +1494,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                     progressHideDelaySeconds = progressHideDelay,
                     progressBottomOffsetDp = progressBottomOffset,
                     showPlayPauseButton = showPlayButton,
+                    muted = muted,
+                    onMuted = { muted = it; prefs.edit().putBoolean("player_muted", it).apply() },
                     isExternalVideo = openedExternally
                 )
             }
@@ -1491,6 +1525,9 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 CloudWorkRun.work?.let { Triple("雲端${it.kind}",
                     it.text(CloudWorkRun.stopping, CloudWorkRun.waiting),
                     if (CloudWorkRun.waiting.isEmpty()) it.fraction else -1f) },
+                LocalWorkRun.work?.let { Triple("本機${it.kind}",
+                    it.text(LocalWorkRun.stopping, LocalWorkRun.waiting),
+                    if (LocalWorkRun.waiting.isEmpty()) it.fraction else -1f) },
                 DuplicateRun.check?.takeIf { !DuplicateRun.open }?.let { check ->
                     val found = check.found
                     Triple("檢查重複", when {
@@ -1514,6 +1551,11 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 if (kind.startsWith("雲端")) {
                     AppLog.i("Cloud", "使用者停止$kind")
                     scope.launch { CloudWorkWorker.stop(context) }
+                    return@cancel
+                }
+                if (kind.startsWith("本機")) {
+                    AppLog.i("LocalWork", "使用者停止$kind")
+                    scope.launch { LocalWorkWorker.stop(context) }
                     return@cancel
                 }
                 if (kind == "上傳") CloudBackupWorker.cancel(context) else CloudRestoreWorker.cancel(context)
@@ -1639,15 +1681,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 if (MediaOperations.hasAllFilesAccess() &&
                     source.any { !MediaOperations.isNativeFolder(target, it.isVideo) }) {
                     // Outside Android's media folders: plain file move/copy (all-files access).
-                    scope.launch {
-                        notice = "${operation}中：${source.size} 個檔案"
-                        val (ok, failures) = MediaOperations.fileTransfer(
-                            context, source, target, move = operation == "移動")
-                        notice = "${operation}完成：成功 $ok 個，失敗 ${failures.size} 個"
-                        if (failures.isNotEmpty()) operationErrors = failures
-                        selected = emptySet()
-                        refresh()
-                    }
+                    startLocalWork(LocalJob(operation, source, target, asFiles = true))
                 } else if (operation == "移動") {
                     moveTarget = target
                     movedCount = 0
@@ -1655,16 +1689,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                     activeMove = emptyList()
                     moveQueue = source.distinctBy { it.key }
                     notice = "準備移動 ${source.size} 個檔案"
-                } else {
-                    scope.launch {
-                        notice = "複製中：${source.size} 個檔案"
-                        val result = MediaOperations.copy(context, source, target)
-                        notice = "複製完成：成功 ${result.copied.size} 個，失敗 ${result.failures.size} 個"
-                        if (result.failures.isNotEmpty()) operationErrors = result.failures
-                        selected = selected - result.copied.map { it.source.key }.toSet()
-                        refresh()
-                    }
-                }
+                } else startLocalWork(LocalJob(operation, source, target, asFiles = false))
             }
         )
     }

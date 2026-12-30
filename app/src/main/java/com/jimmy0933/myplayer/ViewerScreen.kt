@@ -11,6 +11,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -80,6 +82,8 @@ fun ViewerScreen(
     progressHideDelaySeconds: Int,
     progressBottomOffsetDp: Float = 0f,
     showPlayPauseButton: Boolean = false,
+    muted: Boolean = false,
+    onMuted: (Boolean) -> Unit = {},
     isExternalVideo: Boolean = false
 ) {
     val context = LocalContext.current
@@ -93,6 +97,11 @@ fun ViewerScreen(
     if (media.isVideo && prepared == null && (active || mayPrepare))
         prepared = CloudDrive.newPlayer(context, media)
     val player = prepared?.engine
+    // Before the effects that start it: a muted video must not stop music for a moment.
+    DisposableEffect(player, muted) {
+        prepared?.setMuted(muted)
+        onDispose { }
+    }
     // False until the video shows a picture: its thumbnail is there meanwhile.
     var pictureShown by remember(media.key) { mutableStateOf(false) }
     val stats = remember(media.key) { StreamStats(media) }
@@ -629,6 +638,11 @@ fun ViewerScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium
                 )
+                if (media.isVideo) IconButton(onClick = { showControls(); onMuted(!muted) }) {
+                    Icon(if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                        if (muted) "開啟聲音" else "靜音",
+                        tint = if (muted) UiColors.Mint else Color.White)
+                }
                 Box {
                     IconButton(onClick = { showControls(); previewMenuOpen = true }) {
                         Icon(Icons.Default.MoreVert, "圖片與影片操作", tint = Color.White)

@@ -225,7 +225,14 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · headphones, other sound and cloud folders
+          # My Player v$VERSION · mute button, copying on the phone in the background
+
+          - A speaker button at the top of the player mutes videos. The choice is remembered, and music from other apps plays on while muted.
+          - Copying and moving files on the phone shows a progress bar and a notification, goes on when the app is left and can be stopped.
+          - Stopped or interrupted, it never leaves a half-copied video behind; after Android closed the app it continues with the files that are left.
+          - It says so before copying when the phone is too full.
+
+          ## v1.1.90 · headphones, other sound and cloud folders
 
           - Unplugging or disconnecting the headphones pauses the video. Music from other apps stops when a video starts, and a call pauses the video.
           - A cloud folder can be moved, renamed or deleted during a backup: the backup finishes the current file, lets the folder go first and then continues.

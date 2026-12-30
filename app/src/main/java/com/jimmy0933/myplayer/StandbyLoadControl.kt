@@ -38,4 +38,16 @@ class StandbyLoadControl(private val normal: DefaultLoadControl) : LoadControl {
 }
 
 /** A player and the switch that keeps it small until its video is on screen. */
-class ViewerPlayer(val engine: androidx.media3.exoplayer.ExoPlayer, val load: StandbyLoadControl)
+class ViewerPlayer(val engine: androidx.media3.exoplayer.ExoPlayer, val load: StandbyLoadControl) {
+    /**
+     * With sound, other apps' music stops when the video starts; a call, another app's sound
+     * and unplugged headphones pause it. [muted], none of these matter: music plays on.
+     */
+    fun setMuted(muted: Boolean) {
+        engine.volume = if (muted) 0f else 1f
+        engine.setAudioAttributes(androidx.media3.common.AudioAttributes.Builder()
+            .setUsage(androidx.media3.common.C.USAGE_MEDIA)
+            .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE).build(), !muted)
+        engine.setHandleAudioBecomingNoisy(!muted)
+    }
+}

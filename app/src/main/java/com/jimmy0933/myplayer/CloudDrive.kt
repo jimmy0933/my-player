@@ -1325,7 +1325,7 @@ object CloudDrive {
     fun newPlayer(context: Context, media: LocalMedia): ViewerPlayer {
         if (!isCloud(media)) {
             val load = StandbyLoadControl(androidx.media3.exoplayer.DefaultLoadControl())
-            return ViewerPlayer(ExoPlayer.Builder(context).setLoadControl(load).sharingSound().build(), load)
+            return ViewerPlayer(ExoPlayer.Builder(context).setLoadControl(load).build(), load)
         }
         // Not the shared client: requests sharing one connection also share its receive window,
         // so a paused video with a full buffer would hold up everything else.
@@ -1349,17 +1349,6 @@ object CloudDrive {
                 // Retry a failed network read several times before reporting an error.
                 .setLoadErrorHandlingPolicy(StreamErrors))
             .setLoadControl(load)
-            .sharingSound().build(), load)
+            .build(), load)
     }
-
-    /**
-     * Other apps' music stops when a video starts, a call or another app's sound pauses the
-     * video, and so does unplugging or disconnecting the headphones.
-     */
-    @OptIn(UnstableApi::class)
-    private fun ExoPlayer.Builder.sharingSound() = setAudioAttributes(
-        androidx.media3.common.AudioAttributes.Builder()
-            .setUsage(androidx.media3.common.C.USAGE_MEDIA)
-            .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
-        .setHandleAudioBecomingNoisy(true)
 }

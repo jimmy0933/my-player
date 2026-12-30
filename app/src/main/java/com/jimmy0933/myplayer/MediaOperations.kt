@@ -12,8 +12,6 @@ import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 
 object MediaOperations {
-    data class Copied(val source: LocalMedia, val destination: Uri)
-    data class Result(val copied: List<Copied>, val failures: List<String>)
     data class MoveResult(val moved: List<LocalMedia>, val failures: List<String>)
 
     /**
@@ -57,49 +55,6 @@ object MediaOperations {
             MoveResult(moved, failures)
         }
 
-    /** Copy into an in-app chosen MediaStore folder, never launch an empty external SAF picker. */
-    suspend fun copy(context: Context, entries: List<LocalMedia>, folder: String): Result = withContext(Dispatchers.IO) {
-        val copied = mutableListOf<Copied>()
-        val failed = mutableListOf<String>()
-        for (item in entries) {
-            var target: Uri? = null
-            try {
-                val outputFolder = cleanFolder(folder, item.isVideo)
-                val collection = if (item.isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-                    else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                val stamp = System.currentTimeMillis()
-                val originalName = item.name.substringBeforeLast('.', item.name)
-                val ext = item.name.substringAfterLast('.', if (item.isVideo) "mp4" else "jpg")
-                val values = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, "${originalName}_$stamp.$ext")
-                    put(MediaStore.MediaColumns.MIME_TYPE,
-                        item.mime.ifBlank { if (item.isVideo) "video/mp4" else "image/jpeg" })
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, outputFolder)
-                    put(MediaStore.MediaColumns.IS_PENDING, 1)
-                }
-                target = context.contentResolver.insert(collection, values)
-                    ?: error("無法建立目的檔案")
-                val outputUri = target
-                context.contentResolver.openInputStream(item.uri).use { input ->
-                    requireNotNull(input) { "來源檔無法開啟" }
-                    context.contentResolver.openOutputStream(outputUri, "w").use { output ->
-                        requireNotNull(output) { "目的檔無法開啟" }
-                        input.copyTo(output, 256 * 1024)
-                        output.flush()
-                    }
-                }
-                context.contentResolver.update(outputUri, ContentValues().apply {
-                    put(MediaStore.MediaColumns.IS_PENDING, 0)
-                }, null, null)
-                copied += Copied(item, outputUri)
-            } catch (e: Exception) {
-                target?.let { runCatching { context.contentResolver.delete(it, null, null) } }
-                failed += "${item.name}：${e.message ?: "複製失敗"}"
-            }
-        }
-        Result(copied, failed)
-    }
-
     /** Android's "All files access": lets move/copy target any folder, not just media roots. */
     fun hasAllFilesAccess(): Boolean = android.os.Environment.isExternalStorageManager()
 
@@ -140,7 +95,7 @@ object MediaOperations {
     fun isNativeFolder(folder: String, isVideo: Boolean): Boolean =
         cleanFolder(folder, isVideo).trimEnd('/') == FolderNavigation.normalize(folder)
 
-    private fun absolutePath(context: Context, item: LocalMedia): java.io.File {
+    fun absolutePath(context: Context, item: LocalMedia): java.io.File {
         val data = runCatching {
             context.contentResolver.query(item.uri, arrayOf(MediaStore.MediaColumns.DATA),
                 null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
@@ -158,7 +113,8 @@ object MediaOperations {
         return candidate
     }
 
-    private suspend fun scan(context: Context, paths: List<String>) {
+    /** Tells the media library about new, moved and deleted files; returns when it knows them. */
+    suspend fun scan(context: Context, paths: List<String>) {
         if (paths.isEmpty()) return
         kotlinx.coroutines.suspendCancellableCoroutine { cont ->
             var left = paths.size
@@ -169,58 +125,6 @@ object MediaOperations {
                 }
             }
         }
-    }
-
-    /**
-     * Moves or copies with plain file operations into exactly [folder] (any folder
-     * on internal storage), then lets the media scanner update the library.
-     * Requires all-files access.
-     */
-    suspend fun fileTransfer(
-        context: Context, entries: List<LocalMedia>, folder: String, move: Boolean
-    ): Pair<Int, List<String>> = withContext(Dispatchers.IO) {
-        val target = java.io.File(storageRoot(), FolderNavigation.normalize(folder))
-        val failures = mutableListOf<String>()
-        val changed = mutableListOf<String>()
-        var ok = 0
-        if (!target.isDirectory && !target.mkdirs()) {
-            return@withContext 0 to listOf("無法建立資料夾：${target.path}")
-        }
-        for (item in entries) {
-            // Copy that is not finished yet; a half-written file must not stay behind.
-            var unfinished: java.io.File? = null
-            try {
-                val source = absolutePath(context, item)
-                require(source.isFile) { "找不到原始檔" }
-                if (move && source.parentFile?.canonicalPath == target.canonicalPath) { ok++; continue }
-                val destination = freeName(target, source.name)
-                if (move && source.renameTo(destination)) {
-                    changed += source.path
-                } else {
-                    unfinished = destination
-                    source.inputStream().use { input ->
-                        destination.outputStream().use { input.copyTo(it, 256 * 1024) }
-                    }
-                    if (destination.length() != source.length()) error("複製後大小不符")
-                    destination.setLastModified(source.lastModified())
-                    unfinished = null
-                    if (move) {
-                        // Remove the old MediaStore row and file together.
-                        runCatching { context.contentResolver.delete(item.uri, null, null) }
-                        if (source.exists()) source.delete()
-                        changed += source.path
-                    }
-                }
-                changed += destination.path
-                ok++
-            } catch (e: Exception) {
-                unfinished?.let { runCatching { it.delete() } }
-                AppLog.e("Files", "${if (move) "移動" else "複製"}失敗：${AppLog.file(item.name)} → ${AppLog.folder(folder)}", e)
-                failures += "${item.name}：${e.message ?: e.javaClass.simpleName}"
-            }
-        }
-        scan(context, changed)
-        ok to failures
     }
 
     fun cleanFolder(value: String, isVideo: Boolean): String {
