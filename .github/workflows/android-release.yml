@@ -225,7 +225,15 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · steadier uploads, smoother playing during a backup
+          # My Player v$VERSION · copied files always show up, Back ends a selection
+
+          - Files copied into Download or your own folders before Android closed the app now show up in the gallery too, once the copying went on.
+          - ⋮ → 重新掃描 also looks for photos and videos on the phone that Android's media library missed, including those from earlier versions.
+          - Back while files are selected only ends the selection; it no longer leaves the app or the folder.
+          - A video opened from another app no longer replaces the mark on the video last played in the gallery.
+          - After deleting, favourites and positions are removed only for files Android confirms are gone.
+
+          ## v1.1.92 · steadier uploads, smoother playing during a backup
 
           - A backup notices within about half a minute when the network silently stops taking data, reconnects and goes on where it stopped. Cancel ends an upload at once.
           - A backup steps back while a cloud video on screen is still filling its buffer.

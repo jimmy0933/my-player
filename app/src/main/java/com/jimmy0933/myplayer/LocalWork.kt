@@ -158,10 +158,28 @@ internal object LocalWorkRun {
         }.toMap()
     }
 
+    /**
+     * Paths of all finished files that Android has to look at again. Kept in the log, because
+     * those from before Android closed the app would otherwise never show up in the gallery.
+     */
     @Synchronized
-    fun add(context: Context, index: Int, error: String?) {
+    fun changed(context: Context): List<String> = logFile(context).takeIf { it.isFile }?.let { parseChanged(it.readLines()) }.orEmpty()
+
+    fun parseChanged(lines: List<String>): List<String> = lines.flatMap { line ->
+        runCatching {
+            val paths = JSONObject(line).optJSONArray("c")
+            (0 until (paths?.length() ?: 0)).map { paths!!.getString(it) }
+        }.getOrDefault(emptyList())
+    }.distinct()
+
+    /** [changed]: paths that were made or removed for this file. */
+    fun entry(index: Int, error: String?, changed: List<String>): String =
+        JSONObject().put("i", index).put("e", error.orEmpty()).put("c", JSONArray(changed)).toString()
+
+    @Synchronized
+    fun add(context: Context, index: Int, error: String?, changed: List<String> = emptyList()) {
         // The line break comes first: it also closes an entry that was cut off.
-        logFile(context).appendText("\n" + JSONObject().put("i", index).put("e", error.orEmpty()))
+        logFile(context).appendText("\n" + entry(index, error, changed))
         currentFile(context).delete()
     }
 

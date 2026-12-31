@@ -58,6 +58,7 @@ class LocalWorkWorker(context: Context, params: WorkerParameters) : CoroutineWor
                     val job = LocalWorkRun.job(context) ?: return@withContext
                     WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
                     settle(context, job)
+                    MediaOperations.scan(context, LocalWorkRun.changed(context))
                     LocalWorkRun.finish(context, job)
                 } finally { running.unlock() }
             }
@@ -65,9 +66,9 @@ class LocalWorkWorker(context: Context, params: WorkerParameters) : CoroutineWor
 
         /**
          * After the app was closed: goes on with what is left of a job; one cancelled from
-         * its notification ends here. Blocking.
+         * its notification ends here. Call on IO.
          */
-        fun restore(context: Context) {
+        suspend fun restore(context: Context) {
             if (LocalWorkRun.work != null || running.isLocked) return
             val job = LocalWorkRun.job(context)
             if (job == null) {
@@ -77,7 +78,12 @@ class LocalWorkWorker(context: Context, params: WorkerParameters) : CoroutineWor
             val cancelled = runCatching {
                 WorkManager.getInstance(context).getWorkInfosForUniqueWork(WORK_NAME).get()
             }.getOrDefault(emptyList()).lastOrNull()?.state == WorkInfo.State.CANCELLED
-            if (cancelled) { settle(context, job); LocalWorkRun.finish(context, job); return }
+            if (cancelled) {
+                settle(context, job)
+                MediaOperations.scan(context, LocalWorkRun.changed(context))
+                LocalWorkRun.finish(context, job)
+                return
+            }
             LocalWorkRun.waiting = "準備繼續…"
             LocalWorkRun.work = LocalWork(job.kind)
             resume(context)
@@ -102,7 +108,8 @@ class LocalWorkWorker(context: Context, params: WorkerParameters) : CoroutineWor
                     val source = MediaOperations.absolutePath(context, item)
                     if (job.move && source.isFile && source.canonicalPath != copy.canonicalPath &&
                         source.length() == copy.length()) removeOriginal(context, item, source)
-                    LocalWorkRun.add(context, current.index, null)
+                    LocalWorkRun.add(context, current.index, null,
+                        if (job.move) listOf(copy.path, source.path) else listOf(copy.path))
                 }
             }.onFailure { AppLog.w("LocalWork", "無法整理中斷的檔案", it) }
             LocalWorkRun.forgetCurrent(context)
@@ -170,9 +177,9 @@ class LocalWorkWorker(context: Context, params: WorkerParameters) : CoroutineWor
         // Not cut off in the middle: what was done has to be noted.
         withContext(NonCancellable + Dispatchers.IO) {
             settle(context, job)
-            val changed = mutableListOf<String>()
-            val complete = transfer(context, job, changed)
-            MediaOperations.scan(context, changed)
+            val complete = transfer(context, job)
+            // Also the files of earlier runs: Android may have closed the app before this point.
+            MediaOperations.scan(context, LocalWorkRun.changed(context))
             if (!complete && !LocalWorkRun.stopping && !cancelled()) {
                 AppLog.i("LocalWork", "被系統中止，稍後繼續")
                 LocalWorkRun.waiting = "被系統暫停，會自動繼續…"
@@ -187,8 +194,8 @@ class LocalWorkWorker(context: Context, params: WorkerParameters) : CoroutineWor
         }
     }
 
-    /** False if it was stopped before the last file. [changed] gets the paths Android has to look at again. */
-    private fun transfer(context: Context, job: LocalJob, changed: MutableList<String>): Boolean {
+    /** False if it was stopped before the last file. */
+    private fun transfer(context: Context, job: LocalJob): Boolean {
         val steps = LocalWorkRun.steps(context)
         val all = job.items.sumOf { it.size }
         var bytes = job.items.withIndex().filter { it.index in steps }.sumOf { it.value.size }
@@ -198,6 +205,7 @@ class LocalWorkWorker(context: Context, params: WorkerParameters) : CoroutineWor
             if (index in steps) continue
             if (halted()) return false
             var copied = 0L
+            val changed = mutableListOf<String>()
             shownAt = 0L
             show(LocalWork(job.kind, done, job.items.size, item.name, bytes, all))
             val onBytes = { count: Int ->
@@ -213,14 +221,14 @@ class LocalWorkWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 AppLog.e("LocalWork", "${job.kind}失敗：${AppLog.file(item.name)} → ${AppLog.folder(job.target)}", e)
                 "${item.name}：${e.message ?: e.javaClass.simpleName}"
             }
-            LocalWorkRun.add(context, index, error)
+            LocalWorkRun.add(context, index, error, changed)
             done++
             bytes += item.size
         }
         return true
     }
 
-    /** Into exactly the chosen folder. False if it was stopped. */
+    /** Into exactly the chosen folder; [changed] gets the paths Android has to look at again. False if it was stopped. */
     private fun file(context: Context, job: LocalJob, index: Int, item: LocalMedia, target: File,
                      changed: MutableList<String>, onBytes: (Int) -> Boolean): Boolean {
         if (!target.isDirectory && !target.mkdirs() && !target.isDirectory) throw IOException("無法建立資料夾：${target.path}")

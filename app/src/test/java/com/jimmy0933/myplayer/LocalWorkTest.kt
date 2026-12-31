@@ -54,4 +54,21 @@ class LocalWorkTest {
         assertEquals("已停止移動：成功 1 個，失敗 0 個，其餘 2 個沒有移動", LocalWork.summary("移動", 3, 1, 0))
         assertEquals("複製 2/3 · 50% · b.mp4", LocalWork("複製", 1, 3, "b.mp4", 5, 10).text(false))
     }
+
+    @Test fun finishedFilesOfEarlierRunsAreStillReported() {
+        val log = listOf("", LocalWorkRun.entry(0, null, listOf("/a/1.mp4")),
+            LocalWorkRun.entry(1, "x", emptyList()), "{\"i\":2,\"e\":\"\"}", // written by v1.1.92
+            LocalWorkRun.entry(3, null, listOf("/a/3.mp4", "/b/3.mp4")), "{\"i\":4,\"c\":[\"/a")
+        assertEquals(listOf("/a/1.mp4", "/a/3.mp4", "/b/3.mp4"), LocalWorkRun.parseChanged(log))
+    }
+
+    @Test fun lookingForMissedFilesLeavesHiddenFoldersAlone() {
+        val root = folder.newFolder("phone")
+        fun file(path: String) = File(root, path).apply { parentFile!!.mkdirs(); writeText("x") }
+        val seen = listOf(file("Keep/a.MP4"), file("DCIM/Android/b.mp4"))
+        file("Keep/notes.txt"); file("Keep/.myplayer-copy-1.part"); file("Keep/.trashed-1-c.mp4")
+        file(".hidden/d.mp4"); file("Android/data/e.mp4"); file("Chat/.nomedia"); file("Chat/f.mp4")
+        assertEquals(seen.map { it.path }.toSet(),
+            MediaOperations.mediaFiles(root) { it == "mp4" }.map { it.path }.toSet())
+    }
 }

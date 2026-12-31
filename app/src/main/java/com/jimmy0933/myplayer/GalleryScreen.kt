@@ -79,6 +79,8 @@ fun GalleryScreen(
     onReturnFocusHandled: () -> Unit,
     onRequestPermission: () -> Unit,
     onRefresh: () -> Unit,
+    /** 重新掃描: also looks for files Android does not know yet. */
+    onRescan: () -> Unit,
     onMode: (String) -> Unit,
     onType: (String) -> Unit,
     onFolder: (String) -> Unit,
@@ -465,7 +467,7 @@ fun GalleryScreen(
                     DropdownMenuItem(
                         text = { Text("重新掃描") },
                         leadingIcon = { Icon(Icons.Default.Refresh, null) },
-                        onClick = { menuOpen = false; onRefresh() }
+                        onClick = { menuOpen = false; onRescan() }
                     )
                 }
             }

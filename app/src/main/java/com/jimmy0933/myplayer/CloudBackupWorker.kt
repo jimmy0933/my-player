@@ -244,7 +244,7 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
         val items = library.filter { it.key in keys }
         // Only what Android confirms is gone; a failed or refused read must not empty the queue.
         val missing = if (library.isEmpty()) emptySet()
-            else (keys - items.map { it.key }.toSet()).filter { isGone(context, it) }.toSet()
+            else (keys - items.map { it.key }.toSet()).filter { MediaLibrary.isGone(context, it) }.toSet()
         if (missing.isNotEmpty()) {
             // Deleted or moved locally since queued: drop them.
             AppLog.w(javaClass.simpleName, "佇列中 ${missing.size} 個本機已找不到，移除")
@@ -334,13 +334,6 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
             else -> Result.failure(output)
         }
     }
-
-    /** True only when MediaStore answered and no longer has the item. */
-    private fun isGone(context: Context, key: String): Boolean = runCatching {
-        context.contentResolver.query(android.net.Uri.parse(key),
-            arrayOf(android.provider.MediaStore.MediaColumns._ID), null, null, null)
-            ?.use { it.count == 0 } ?: false
-    }.getOrDefault(false)
 
     private fun accountNumber(slot: Slot): Int =
         CloudDrive.accounts(applicationContext).indexOf(slot.email) + 1

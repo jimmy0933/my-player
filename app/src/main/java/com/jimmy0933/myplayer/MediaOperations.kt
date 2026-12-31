@@ -127,6 +127,33 @@ object MediaOperations {
         }
     }
 
+    /**
+     * Photos and videos in the phone's folders that the media library does not list.
+     * Folders apps hide on purpose (".name", .nomedia, Android/) are left out. Blocking.
+     */
+    fun unlisted(context: Context): List<String> {
+        if (!hasAllFilesAccess()) return emptyList()
+        val known = HashSet<String>()
+        for (collection in listOf(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL),
+            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL))) {
+            // Without a complete list every file would look new.
+            val cursor = context.contentResolver.query(collection, arrayOf(MediaStore.MediaColumns.DATA),
+                null, null, null) ?: return emptyList()
+            cursor.use { while (it.moveToNext()) it.getString(0)?.let { path -> known += path.lowercase() } }
+        }
+        return mediaFiles(storageRoot()) { extension ->
+            android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+                ?.let { it.startsWith("video/") || it.startsWith("image/") } == true
+        }.map { it.path }.filter { it.lowercase() !in known }.toList()
+    }
+
+    /** Visible files under [root] whose lower-case extension [isMedia] accepts. */
+    fun mediaFiles(root: java.io.File, isMedia: (String) -> Boolean): Sequence<java.io.File> =
+        root.walkTopDown().onEnter { dir ->
+            dir == root || !dir.name.startsWith(".") && !(dir.name == "Android" && dir.parentFile == root) &&
+                !java.io.File(dir, ".nomedia").exists()
+        }.filter { !it.name.startsWith(".") && isMedia(it.extension.lowercase()) && it.isFile }
+
     fun cleanFolder(value: String, isVideo: Boolean): String {
         val path = value.replace('\\', '/').trim().trim('/')
         val safe = path.split('/').filter { it.isNotBlank() && it != "." && it != ".." }

@@ -79,6 +79,12 @@ object MediaLibrary {
         all.distinctBy { it.key }.sortedWith(compareByDescending<LocalMedia> { it.dateAdded }.thenByDescending { it.id })
     }
 
+    /** True only when MediaStore answered and no longer has the item. Blocking. */
+    fun isGone(context: Context, key: String): Boolean = runCatching {
+        context.contentResolver.query(Uri.parse(key), arrayOf(MediaStore.MediaColumns._ID), null, null, null)
+            ?.use { it.count == 0 } ?: false
+    }.getOrDefault(false)
+
     fun folders(media: List<LocalMedia>): List<String> =
         media.map { it.relativePath.trimEnd('/') }.filter { it.isNotEmpty() }.distinct().sorted()
 }

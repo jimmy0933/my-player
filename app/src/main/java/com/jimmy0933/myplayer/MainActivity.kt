@@ -281,6 +281,31 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             permissionsLauncher.launch(requiredPermissions())
         }
     }
+    var rescanning by remember { mutableStateOf(false) }
+    /** [refresh], and then finds files that are on the phone but missing in Android's media library. */
+    fun rescan() {
+        refresh()
+        if (rescanning || !MediaOperations.hasAllFilesAccess()) return
+        rescanning = true
+        scope.launch {
+            try {
+                val found = withContext(Dispatchers.IO) {
+                    val missing = MediaOperations.unlisted(context)
+                    // Some damaged files are never accepted: do not wait for them for ever.
+                    kotlinx.coroutines.withTimeoutOrNull(120_000) { MediaOperations.scan(context, missing) }
+                    if (missing.isEmpty()) 0 else missing.size - MediaOperations.unlisted(context).size
+                }
+                if (found > 0) {
+                    notice = "找回 $found 個相簿漏掉的檔案"
+                    refresh()
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.w("Files", "尋找漏掉的檔案失敗", e)
+            } finally { rescanning = false }
+        }
+    }
     LaunchedEffect(refreshing, openedExternally) {
         if (!openedExternally) {
             loading = true
@@ -1217,12 +1242,13 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         if (result.resultCode == Activity.RESULT_OK) {
             scope.launch {
                 delay(350)
-                val current = MediaLibrary.load(context)
-                val surviving = current.map { it.key }.toSet()
-                val confirmedDeleted = justRequested.filter { it.key !in surviving }
-                gallery = current
-                selected = selected - confirmedDeleted.map { it.key }.toSet()
+                // Asked file by file: a list that could not be read must not count as deleted.
+                val confirmedDeleted = withContext(Dispatchers.IO) {
+                    justRequested.filter { MediaLibrary.isGone(context, it.key) }
+                }
                 val deletedKeys = confirmedDeleted.map { it.key }.toSet()
+                gallery = MediaLibrary.load(context).ifEmpty { gallery.filter { it.key !in deletedKeys } }
+                selected = selected - deletedKeys
                 persistFavorites(favorites - deletedKeys)
                 if (deletedKeys.isNotEmpty()) {
                     playedVideos = playedVideos - deletedKeys
@@ -1270,6 +1296,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 notice = "無法要求刪除權限：${e.message ?: "請檢查系統設定"}"
                 deleteQueue = emptyList()
                 activeDelete = emptyList()
+                folderToTidy = null
             }
         }
     }
@@ -1338,6 +1365,11 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         backSteps++
         folder = FolderNavigation.parent(folder)
         prefs.edit().putString("gallery_folder", folder).apply()
+        selected = emptySet()
+    }
+    // After the folder handlers, so it comes first: Back only ends the selection.
+    BackHandler(inViewer == null && selected.isNotEmpty()) {
+        backSteps++
         selected = emptySet()
     }
     // Warm the caches with the items a vertical swipe can reach next, after the
@@ -1463,7 +1495,9 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                     // Cloud backups always start from the beginning; local videos resume.
                     resumePositionMs = prefs.getLong("resume_position_${displayed.key}", 0L)
                         .takeUnless { CloudDrive.isCloud(displayed) } ?: 0L,
-                    onVideoStarted = {
+                    onVideoStarted = started@{
+                        // Another app's video is not part of this gallery's history.
+                        if (openedExternally) return@started
                         // Update on real playback (also when switching videos by swiping).
                         // Keep the glow pointing to the most recently played video.
                         if (lastPlayedVideoKey != displayed.key) {
@@ -1520,6 +1554,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             },
             onRequestPermission = { permissionsLauncher.launch(requiredPermissions()) },
             onRefresh = { refresh() },
+            onRescan = { rescan() },
             cloudStatus = cloudStatus,
             cloudLoading = cloudLoading,
             onCloudConnect = { loadCloud() },
