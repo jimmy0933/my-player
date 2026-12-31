@@ -37,6 +37,9 @@ object CloudThumbs {
     /** Videos whose black thumbnail could not be replaced; tried again next app start. */
     private val postponed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
+    /** The file itself gave no picture: it is not read again until the next app start. */
+    private val unreadable = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     fun cached(context: Context, media: LocalMedia): File? =
         cacheFile(context, media).takeIf { it.length() > 0 }
 
@@ -51,7 +54,7 @@ object CloudThumbs {
             val kept = old.takeIf { it.length() > 0 }?.let { BitmapFactory.decodeFile(it.path) }
             var bitmap = kept ?: runCatching { fromDriveThumbnail(context, media) }
                 .onFailure { log(media, "Google 縮圖", it) }.getOrNull()
-                ?: runCatching {
+                ?: if (fileId(media) in unreadable) null else runCatching {
                     if (media.isVideo) videoFrame(context, media) else scaledImage(context, media)
                 }.onFailure { log(media, if (media.isVideo) "影片取幀" else "照片縮小", it) }.getOrNull()
             if (bitmap == null) return@withPermit null
@@ -136,17 +139,21 @@ object CloudThumbs {
         while (bounds.outWidth / (sample * 2) >= SIZE && bounds.outHeight / (sample * 2) >= SIZE) sample *= 2
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
             BitmapFactory.Options().apply { inSampleSize = sample })
-            ?: throw IOException("照片無法解碼")
+            ?: run { unreadable += fileId(media); throw IOException("照片無法解碼") }
     }
 
     private fun videoFrame(context: Context, media: LocalMedia): Bitmap {
         val retriever = MediaMetadataRetriever()
+        val source = RangeSource(context, media)
         try {
-            retriever.setDataSource(RangeSource(context, media))
+            retriever.setDataSource(source)
             val at = if (media.durationMs > 2_000) 1_000_000L else 0L
             return retriever.getScaledFrameAtTime(at, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, SIZE, SIZE)
                 ?: retriever.frameAtTime
                 ?: throw IOException("影片沒有可用畫面")
+        } catch (e: Exception) {
+            if (!source.networkFailed) unreadable += fileId(media)
+            throw e
         } finally {
             runCatching { retriever.release() }
         }

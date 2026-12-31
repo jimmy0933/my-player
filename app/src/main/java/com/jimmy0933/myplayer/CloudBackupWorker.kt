@@ -18,8 +18,10 @@ import androidx.work.workDataOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -129,7 +131,13 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
             }
             CloudTree.lock.lock()
             treeHeld = true
-            backUp()
+            coroutineScope {
+                // Stopped (user or Android): a chunk being sent ends now, not when it is through.
+                val watcher = launch(Dispatchers.IO) {
+                    try { awaitCancellation() } finally { if (isStopped) CloudDrive.cancelUpload() }
+                }
+                try { backUp() } finally { watcher.cancel() }
+            }
         } finally {
             releaseTree()
             active = false
@@ -347,7 +355,8 @@ class CloudBackupWorker(context: Context, params: WorkerParameters) :
                         tokenProvider = {
                             if (isStopped) throw java.io.InterruptedIOException("已取消")
                             CloudDrive.tokenBlocking(context, slot.email)
-                        }
+                        },
+                        stopped = { isStopped }
                     ) { sent, total ->
                         // Cancel (notification or in-app) stops mid-file, not after it.
                         if (isStopped) throw java.io.InterruptedIOException("已取消")

@@ -84,6 +84,8 @@ fun ViewerScreen(
     showPlayPauseButton: Boolean = false,
     muted: Boolean = false,
     onMuted: (Boolean) -> Unit = {},
+    /** Connects a Google account again, then runs the action. */
+    onConnectAccount: (String, () -> Unit) -> Unit = { _, _ -> },
     isExternalVideo: Boolean = false
 ) {
     val context = LocalContext.current
@@ -108,6 +110,9 @@ fun ViewerScreen(
     val nowActive by rememberUpdatedState(active)
     // Shown over a video while it cannot play; null = nothing wrong.
     var streamProblem by remember(media.key) { mutableStateOf<String?>(null) }
+    var reconnecting by remember(media.key) { mutableStateOf(false) }
+    // The account Google wants connected again before this video can go on.
+    var missingAccount by remember(media.key) { mutableStateOf<String?>(null) }
     DisposableEffect(player, media.key) {
         // Pending reconnect after a network error; cancelled with the player.
         var recoverJob: Job? = null
@@ -138,9 +143,16 @@ fun ViewerScreen(
                         "無法播放：這個影片檔不完整或已損壞"
                         else if (cloud) "播放失敗，點畫面中央重試"
                         else "播放失敗：檔案損壞，或手機不支援這種格式"
+                    reconnecting = false
+                    missingAccount = CloudDrive.authMissing(error)
+                    if (missingAccount != null) {
+                        streamProblem = "需要重新連結 Google 帳號，點這裡連結"
+                        return
+                    }
                     if (cloud && !incomplete && error.errorCode in 2000..2999 && recoveries < limit) {
                         recoveries++
                         streamProblem = "連線中斷，正在重新連線…"
+                        reconnecting = true
                         val player = this@apply
                         recoverJob?.cancel()
                         recoverJob = scope.launch {
@@ -153,7 +165,7 @@ fun ViewerScreen(
                     }
                 }
                 override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (playbackState == Player.STATE_READY) streamProblem = null
+                    if (playbackState == Player.STATE_READY) { streamProblem = null; missingAccount = null }
                 }
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     if (isPlaying) recoveries = 0
@@ -208,6 +220,7 @@ fun ViewerScreen(
             zoom = 1f; translation = Offset.Zero
             pictureShown = false
             streamProblem = null
+            missingAccount = null
             player.stop()
             prepared?.load?.standby = true
             if (CloudDrive.isCloud(media) || player.duration > 0 &&
@@ -272,7 +285,16 @@ fun ViewerScreen(
     var pendingTap by remember(media.key) { mutableStateOf<Job?>(null) }
 
     fun showControls() { controlsVisible = true; interaction++ }
+    fun connectAccount(account: String) = onConnectAccount(account) {
+        missingAccount = null
+        streamProblem = null
+        if (nowActive && player != null) {
+            if (player.playbackState == Player.STATE_IDLE) player.prepare()
+            player.play()
+        }
+    }
     fun togglePlayback() {
+        missingAccount?.let { connectAccount(it); return }
         if (player != null) {
             // While buffering, isPlaying is false although the video is meant to play.
             if (player.isPlaying || (player.playWhenReady &&
@@ -592,12 +614,13 @@ fun ViewerScreen(
         })
         if (active && media.isVideo && (buffering || streamProblem != null)) {
             Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                if (streamProblem?.startsWith("播放失敗") != true)
+                if (streamProblem == null || reconnecting)
                     CircularProgressIndicator(color = Color.White, modifier = Modifier.size(40.dp))
                 streamProblem?.let {
                     Text(it, color = Color.White, style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(top = 12.dp)
                             .background(Color.Black.copy(alpha = .5f), CircleShape)
+                            .clickable(enabled = missingAccount != null) { missingAccount?.let(::connectAccount) }
                             .padding(horizontal = 14.dp, vertical = 6.dp))
                 }
             }

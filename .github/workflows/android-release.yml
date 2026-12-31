@@ -225,7 +225,14 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · mute button, copying on the phone in the background
+          # My Player v$VERSION · steadier uploads, smoother playing during a backup
+
+          - A backup notices within about half a minute when the network silently stops taking data, reconnects and goes on where it stopped. Cancel ends an upload at once.
+          - A backup steps back while a cloud video on screen is still filling its buffer.
+          - A cloud video whose Google account has to be connected again says so; a tap connects it and the video plays on.
+          - A damaged cloud video no longer shows an endless loading circle, and is not read again and again for a thumbnail.
+
+          ## v1.1.91 · mute button, copying on the phone in the background
 
           - A speaker button at the top of the player mutes videos. The choice is remembered, and music from other apps plays on while muted.
           - Copying and moving files on the phone shows a progress bar and a notification, goes on when the app is left and can be stopped.

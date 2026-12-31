@@ -29,6 +29,9 @@ import java.util.concurrent.TimeUnit
 class CloudAuthRequired(val result: AuthorizationResult, val account: String? = null) :
     Exception("需要登入 Google 帳號${account?.let { "（$it）" } ?: ""}")
 
+/** A video cannot be read because Google wants the user to approve access for [account] again. */
+class CloudAuthMissing(val account: String) : IOException("需要重新連結 Google 帳號")
+
 /** Drive HTTP error with Google's machine-readable reason, e.g. storageQuotaExceeded. */
 class DriveHttpException(val code: Int, val reason: String?, message: String) : IOException(message) {
     /** Google is busy or limiting requests: the same request can work later. */
@@ -279,15 +282,13 @@ object CloudDrive {
         val ok = responseCode in 200..299
         val stream = if (ok) inputStream else errorStream
         val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-        if (!ok) {
-            val reason = runCatching {
-                JSONObject(text).getJSONObject("error").getJSONArray("errors")
-                    .getJSONObject(0).getString("reason")
-            }.getOrNull()
-            throw DriveHttpException(responseCode, reason, driveError(responseCode, text))
-        }
+        if (!ok) throw refusal(responseCode, text)
         return text
     }
+
+    private fun refusal(code: Int, body: String) = DriveHttpException(code, runCatching {
+        JSONObject(body).getJSONObject("error").getJSONArray("errors").getJSONObject(0).getString("reason")
+    }.getOrNull(), driveError(code, body))
 
     private fun driveError(code: Int, body: String): String {
         val message = runCatching {
@@ -719,7 +720,8 @@ object CloudDrive {
      * Resumable chunked upload. The session is saved ([UploadSessions]), so a file
      * interrupted by the system, a restart or a lost network continues where it
      * stopped. Afterwards Google's checksum is compared with the local file.
-     * [tokenProvider] is asked again for every chunk.
+     * [tokenProvider] is asked again for every chunk. [stopped] ends the waiting between
+     * tries; [cancelUpload] ends a request that is being sent.
      */
     fun upload(
         context: Context,
@@ -727,6 +729,7 @@ object CloudDrive {
         account: String,
         folderId: String,
         tokenProvider: () -> String,
+        stopped: () -> Boolean,
         onProgress: (Long, Long) -> Unit
     ) {
         val total = media.size.takeIf { it > 0 } ?: context.contentResolver
@@ -791,30 +794,16 @@ object CloudDrive {
                 var usedToken = ""
                 val received: Long = try {
                     usedToken = tokenProvider()
-                    val put = open(session, "PUT", usedToken)
-                    try {
-                        put.doOutput = true
-                        put.setFixedLengthStreamingMode(filled)
-                        put.setRequestProperty("Content-Range", "bytes $sent-$end/$total")
-                        put.outputStream.use { it.write(buffer, 0, filled) }
-                        val code = put.responseCode
-                        when {
-                            code in 200..299 -> {
-                                finished = runCatching { JSONObject(put.readBody()) }.getOrNull()
-                                total
-                            }
-                            code == 308 -> rangeEnd(put.getHeaderField("Range"))
-                            code in 500..599 -> throw IOException("Google 暫時錯誤 $code")
-                            else -> { put.readBody(); total }
-                        }
-                    } finally {
-                        put.disconnect()
-                    }
+                    putChunk(session, usedToken, "bytes $sent-$end/$total", total, buffer, filled) { finished = it }
                 } catch (e: IOException) {
                     val (offset, count) = try {
                         recoverUpload(e, failures, renew = { forgetToken(usedToken) }, wait = { cause, n ->
                             AppLog.w("CloudDrive", "${AppLog.file(media.name)} 上傳中斷（${cause.javaClass.simpleName}），第 $n 次重試")
-                            Thread.sleep(2_000L * n)
+                            val until = android.os.SystemClock.elapsedRealtime() + 2_000L * n
+                            while (android.os.SystemClock.elapsedRealtime() < until) {
+                                if (stopped()) throw java.io.InterruptedIOException("已取消")
+                                Thread.sleep(100)
+                            }
                         }) {
                             usedToken = tokenProvider()
                             uploadStatus(session, total, usedToken) { done -> finished = done }
@@ -845,6 +834,61 @@ object CloudDrive {
     }
 
     private const val UPLOAD_RETRIES = 5
+    /** Written at a time; between two pieces a video on screen may go first. */
+    private const val PIECE = 64 * 1024
+
+    /**
+     * A network can stop taking data without a word. The write timeout notices that, which
+     * HttpURLConnection has not. Of its own, so that uploads never share a player's connection.
+     */
+    private val uploadClient by lazy {
+        okhttp3.OkHttpClient.Builder()
+            .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+            .followRedirects(false) // 308 means "go on" here
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /** Ends the chunk that is being sent right now; its upload can be continued later. */
+    fun cancelUpload() = uploadClient.dispatcher.cancelAll()
+
+    /**
+     * Sends [length] bytes to a resumable session (none: only asks). Returns the next byte
+     * Google wants, [total] when the file is complete.
+     */
+    private fun putChunk(session: String, token: String, range: String, total: Long,
+                         bytes: ByteArray, length: Int, onFinished: (JSONObject) -> Unit): Long {
+        val body = object : okhttp3.RequestBody() {
+            override fun contentType(): okhttp3.MediaType? = null
+            override fun contentLength() = length.toLong()
+            override fun writeTo(sink: okio.BufferedSink) {
+                var at = 0
+                while (at < length) {
+                    CloudImages.yieldToPlayer(1_000)
+                    val count = minOf(PIECE, length - at)
+                    sink.write(bytes, at, count)
+                    sink.flush()
+                    at += count
+                }
+            }
+        }
+        val request = okhttp3.Request.Builder().url(session).put(body)
+            .header("Authorization", "Bearer $token").header("Content-Range", range).build()
+        return uploadClient.newCall(request).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            when (val code = response.code) {
+                in 200..299 -> {
+                    runCatching { JSONObject(text) }.onSuccess(onFinished)
+                    total
+                }
+                308 -> rangeEnd(response.header("Range"))
+                in 500..599 -> throw IOException("Google 暫時錯誤 $code")
+                else -> throw refusal(code, text)
+            }
+        }
+    }
 
     /** Compares Google's MD5 with the local file; a damaged upload is removed and reported. */
     private fun verifyUpload(context: Context, media: LocalMedia, finished: JSONObject?,
@@ -891,26 +935,8 @@ object CloudDrive {
 
     /** Ask a resumable session how many bytes it has; [total] if it is already complete. */
     private fun uploadStatus(session: String, total: Long, token: String,
-                             onFinished: (JSONObject) -> Unit): Long {
-        val check = open(session, "PUT", token)
-        try {
-            check.doOutput = true
-            check.setFixedLengthStreamingMode(0)
-            check.setRequestProperty("Content-Range", "bytes */$total")
-            check.outputStream.close()
-            return when (val code = check.responseCode) {
-                in 200..299 -> {
-                    runCatching { JSONObject(check.readBody()) }.onSuccess(onFinished)
-                    total
-                }
-                308 -> rangeEnd(check.getHeaderField("Range"))
-                in 500..599 -> throw IOException("Google 暫時錯誤 $code")
-                else -> { check.readBody(); throw IOException("上傳工作階段失效（$code）") }
-            }
-        } finally {
-            check.disconnect()
-        }
-    }
+                             onFinished: (JSONObject) -> Unit): Long =
+        putChunk(session, token, "bytes */$total", total, ByteArray(0), 0, onFinished)
 
     /**
      * Downloads a backup into the shared media library, back into the folder it
@@ -1100,12 +1126,19 @@ object CloudDrive {
             // tokenFor returns the remembered token without a Play services call
             // while it is fresh, so this only waits when the token must be renewed.
             val asked = android.os.SystemClock.elapsedRealtime()
-            val value = runCatching { tokenFor(context, media) }.getOrNull()
-                ?: cachedToken(media.cloudAccount)
+            val value = try {
+                tokenFor(context, media)
+            } catch (e: Exception) {
+                // Without a token Google would refuse the video for a reason that misleads.
+                cachedToken(media.cloudAccount) ?: throw when {
+                    e is CloudAuthRequired && e.account != null -> CloudAuthMissing(e.account)
+                    e is IOException -> e
+                    else -> IOException("無法取得 Google 權杖：${e.message}", e)
+                }
+            }
             val waited = android.os.SystemClock.elapsedRealtime() - asked
             if (waited > SLOW_MS) AppLog.i("Player", "開播慢：等 Google 權杖 $waited ms")
-            if (value == null) spec
-            else spec.withAdditionalHeaders(mapOf("Authorization" to "Bearer $value"))
+            spec.withAdditionalHeaders(mapOf("Authorization" to "Bearer $value"))
         }
         return androidx.media3.datasource.cache.CacheDataSource.Factory()
             .setCache(videoCache(context))
@@ -1291,6 +1324,10 @@ object CloudDrive {
     }
     private val nextClient = java.util.concurrent.atomic.AtomicInteger()
 
+    /** The account to connect again, if that is why a video could not be read. */
+    fun authMissing(error: Throwable): String? =
+        generateSequence(error) { it.cause }.take(10).filterIsInstance<CloudAuthMissing>().firstOrNull()?.account
+
     /** Retries up to 8 times; a token Google rejected is replaced before the retry. */
     @OptIn(UnstableApi::class)
     private object StreamErrors :
@@ -1298,6 +1335,8 @@ object CloudDrive {
         override fun getRetryDelayMsFor(
             loadErrorInfo: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
         ): Long {
+            // Only the user can help: no reason to try again.
+            if (authMissing(loadErrorInfo.exception) != null) return androidx.media3.common.C.TIME_UNSET
             val refused = generateSequence<Throwable>(loadErrorInfo.exception) { it.cause }
                 .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
                 .firstOrNull()

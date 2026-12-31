@@ -1495,6 +1495,9 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                     progressBottomOffsetDp = progressBottomOffset,
                     showPlayPauseButton = showPlayButton,
                     muted = muted,
+                    onConnectAccount = { account, done ->
+                        withCloud { CloudDrive.token(context, account); done() }
+                    },
                     onMuted = { muted = it; prefs.edit().putBoolean("player_muted", it).apply() },
                     isExternalVideo = openedExternally
                 )
