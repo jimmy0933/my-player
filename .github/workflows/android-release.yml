@@ -225,7 +225,14 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · copied files always show up, Back ends a selection
+          # My Player v$VERSION · the cloud tab opens much faster
+
+          - Opening the app asks Google only what changed since the last time, and reads again only the accounts that did. Before, every account's whole list was downloaded each time.
+          - The known list can be used right away; the check runs quietly in the status line.
+          - Everything is still read in full once a day, after moving or deleting in the cloud, and with 重新整理 or pulling down.
+          - An expired thumbnail link is renewed instead of reading the video for a picture.
+
+          ## v1.1.93 · copied files always show up, Back ends a selection
 
           - Files copied into Download or your own folders before Android closed the app now show up in the gallery too, once the copying went on.
           - ⋮ → 重新掃描 also looks for photos and videos on the phone that Android's media library missed, including those from earlier versions.

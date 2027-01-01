@@ -105,6 +105,16 @@ object CloudThumbs {
 
     private fun fromDriveThumbnail(context: Context, media: LocalMedia): Bitmap? {
         val link = media.thumbnailUrl ?: throw IOException("Drive 尚未產生縮圖")
+        return try {
+            fromLink(context, media, link)
+        } catch (e: IOException) {
+            val fresh = CloudDrive.newThumbnailLink(context, media)
+            if (fresh == null || fresh == link) throw e
+            fromLink(context, media, fresh)
+        }
+    }
+
+    private fun fromLink(context: Context, media: LocalMedia, link: String): Bitmap? {
         // Ask for a sharper size than Drive's default 220 px.
         val url = link.replace(Regex("=s\\d+$"), "=s$SIZE")
         for (token in listOf(CloudDrive.tokenFor(context, media), null)) {

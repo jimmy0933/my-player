@@ -163,7 +163,7 @@ class DuplicateWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 listing.needAuth.firstOrNull()?.let { throw it }
                 if (listing.errors.isNotEmpty())
                     throw java.io.IOException("有帳號讀取失敗：${listing.errors.first()}")
-                CloudListCache.save(context, listing.items, listing.folders)
+                CloudListCache.save(context, listing.read)
                 check.listing = listing
                 items = listing.items
                 exact = Duplicates.inCloud(items)

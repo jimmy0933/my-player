@@ -210,6 +210,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     var cloudFolderMove by remember { mutableStateOf<Pair<String, String>?>(null) }
     var cloudTransfer by remember { mutableStateOf<Pair<String, List<LocalMedia>>?>(null) }
     var cloudLoading by remember { mutableStateOf(false) }
+    // The list on screen is only being checked for changes.
+    var cloudQuiet by remember { mutableStateOf(false) }
     var cloudStatus by remember { mutableStateOf("") }
     var cloudTrashItems by remember { mutableStateOf(emptyList<LocalMedia>()) }
     var cloudFolder by remember { mutableStateOf("") }
@@ -522,23 +524,32 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     var connectRequest by remember { mutableIntStateOf(0) }
     // Set after the user chose to connect accounts later: the next read does not ask again.
     var quietLoad by remember { mutableStateOf(false) }
-    fun loadCloud() {
+    // Only the latest reading counts when several overlap.
+    val latestLoad = remember { intArrayOf(0) }
+    /**
+     * [quick]: only accounts that changed are read again. [quiet]: the known list stays usable
+     * without a loading indicator.
+     */
+    fun loadCloud(quick: Boolean = false, quiet: Boolean = quick) {
+        val turn = ++latestLoad[0]
         val ask = !quietLoad
         quietLoad = false
         cloudLoading = true
-        cloudStatus = "正在讀取 Google 雲端…"
+        cloudQuiet = quiet && (cloudMedia.isNotEmpty() || cloudFolders.isNotEmpty())
+        cloudStatus = if (cloudQuiet) "檢查更新中… · ${cloudMedia.size} 個備份"
+            else "正在讀取 Google 雲端…"
         withAccounts {
+            if (turn != latestLoad[0]) return@withAccounts
             cloudLoading = true
-            val listing = withContext(Dispatchers.IO) { CloudDrive.listAll(context) }
+            val listing = withContext(Dispatchers.IO) { CloudDrive.listAll(context, quick) }
+            scope.launch(Dispatchers.IO) { CloudListCache.save(context, listing.read) }
+            if (turn != latestLoad[0]) return@withAccounts
             // An account that cannot be read right now keeps its last known files.
             val kept = cloudMedia.filter { it.cloudAccount in listing.unread }
             cloudMedia = if (kept.isEmpty()) listing.items
                 else (listing.items + kept).sortedByDescending { it.dateAdded }
             cloudFolders = if (listing.unread.isEmpty()) listing.folders else cloudFolders + listing.folders
             cloudFresh = listing.unread.isEmpty()
-            val items = cloudMedia
-            val folders = cloudFolders
-            scope.launch(Dispatchers.IO) { CloudListCache.save(context, items, folders) }
             val accounts = CloudDrive.accounts(context).size
             cloudStatus = "Google 雲端 · ${cloudMedia.size} 個備份 · $accounts 個帳號" +
                 if (listing.needAuth.isNotEmpty()) " · ${listing.needAuth.size} 個需重新連結" else ""
@@ -715,7 +726,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             pendingCloudActions.clear()
             waiting.forEach { withCloud(it) }
             // With accounts missing, the list is read after the user has dealt with them.
-            if (failed.isEmpty()) { if (browserMode == "雲端") loadCloud() else browserMode = "雲端" }
+            if (failed.isEmpty()) { if (browserMode == "雲端") loadCloud(quick = true) else browserMode = "雲端" }
         }
     }
     LaunchedEffect(connectRequest) { if (connectRequest > 0) connectAccounts() }
@@ -921,7 +932,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             CloudDrive.accounts(context).isNotEmpty()) {
             if (cloudMedia.isEmpty()) withContext(Dispatchers.IO) { CloudListCache.load(context) }
                 ?.let { (items, folders) -> cloudMedia = items; cloudFolders = folders }
-            loadCloud()
+            loadCloud(quick = true)
         }
     }
     fun startBackup(items: List<LocalMedia>) {
@@ -1222,7 +1233,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                         "已存在略過 ${out.getInt(CloudBackupWorker.SKIPPED, 0)} 個" +
                         (out.getInt(CloudBackupWorker.FAILED, 0).takeIf { it > 0 }?.let { "，失敗 $it 個" } ?: "") +
                         (if (error.isNotBlank()) "\n$error" else "")
-                    if (CloudDrive.accounts(context).isNotEmpty()) loadCloud()
+                    if (CloudDrive.accounts(context).isNotEmpty()) loadCloud(quiet = true)
                 }
             }
             else -> Unit
@@ -1556,7 +1567,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             onRefresh = { refresh() },
             onRescan = { rescan() },
             cloudStatus = cloudStatus,
-            cloudLoading = cloudLoading,
+            cloudLoading = cloudLoading && !cloudQuiet,
             onCloudConnect = { loadCloud() },
             transferLines = listOfNotNull(uploadLine?.let { Triple("上傳", it.first, it.second) },
                 downloadLine?.let { Triple("下載", it.first, it.second) },
@@ -1853,7 +1864,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 tell("已取消主帳號，之前存到雲端的設定會保留")
             },
             statuses = accountQuotas,
-            onAdd = { addCloudAccount { loadAccountQuotas(); loadCloud() } },
+            onAdd = { addCloudAccount { loadAccountQuotas(); loadCloud(quick = true) } },
             onMove = { email, step ->
                 val list = CloudDrive.accounts(context).toMutableList()
                 val i = list.indexOf(email)
@@ -1880,7 +1891,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 withCloud {
                     withContext(Dispatchers.IO) { CloudDrive.tokenBlocking(context, email, forceRefresh = true) }
                     loadAccountQuotas()
-                    loadCloud()
+                    loadCloud(quick = true)
                 }
             },
             onDismiss = { showCloudAccounts = false },
@@ -2052,7 +2063,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         fun leave() {
             notConnected = emptyList()
             quietLoad = true
-            if (browserMode == "雲端") loadCloud() else browserMode = "雲端"
+            if (browserMode == "雲端") loadCloud(quick = true) else browserMode = "雲端"
         }
         AlertDialog(
             onDismissRequest = { },

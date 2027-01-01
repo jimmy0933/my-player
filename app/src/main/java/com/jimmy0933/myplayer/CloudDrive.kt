@@ -228,10 +228,60 @@ object CloudDrive {
                        /** Every Drive folder under the backup folder, empty ones included. */
                        val folders: Set<String> = emptySet(),
                        /** Accounts that could not be read this time. */
-                       val unread: Set<String> = emptySet())
+                       val unread: Set<String> = emptySet(),
+                       /** What was read, for [CloudListCache]. */
+                       val read: Map<String, CloudListCache.Account> = emptyMap())
 
-    /** All backups of every account, merged. Accounts needing consent are reported. */
-    fun listAll(context: Context): Listing {
+    /**
+     * One account. With [known] only asks Google whether anything changed since then,
+     * which is one small request instead of the whole list.
+     */
+    private fun readAccount(context: Context, account: String, known: CloudListCache.Account?,
+                            quick: Boolean): CloudListCache.Account {
+        if (quick && known?.mark != null && known.usable(System.currentTimeMillis()))
+            authed(context, account) { unchangedSince(it, known.mark) }?.let { return known.copy(mark = it) }
+        return authed(context, account) { token ->
+            // Taken before reading: a change made meanwhile is then found the next time. Right after
+            // an own change the list may still miss it, so there the earlier mark stays.
+            val mark = known?.mark?.takeIf { !quick } ?: try {
+                jsonRequest("$API/changes/startPageToken?fields=startPageToken", "GET", token, null)
+                    .optString("startPageToken").takeIf { it.isNotBlank() }
+            } catch (e: DriveHttpException) {
+                if (e.code == 401 || e.temporary) throw e
+                null
+            }
+            val files = listFiles(token, account)
+            CloudListCache.Account(files.items, files.folders, mark, System.currentTimeMillis())
+        }
+    }
+
+    /** The mark for next time if nothing changed since [mark]; null if something did or Google cannot tell. */
+    private fun unchangedSince(token: String, mark: String): String? {
+        var page = mark
+        repeat(5) {
+            val json = try {
+                jsonRequest("$API/changes?pageToken=${q(page)}&pageSize=1000&includeRemoved=true&spaces=drive" +
+                    "&fields=${q("nextPageToken,newStartPageToken,changes(fileId)")}", "GET", token, null)
+            } catch (e: DriveHttpException) {
+                if (e.code == 401 || e.temporary) throw e
+                return null
+            }
+            if ((json.optJSONArray("changes")?.length() ?: 0) > 0) return null
+            json.optString("newStartPageToken").takeIf { it.isNotBlank() }?.let { return it }
+            page = json.optString("nextPageToken").ifBlank { return null }
+        }
+        return null
+    }
+
+    /**
+     * All backups of every account, merged. Accounts needing consent are reported.
+     * [quick]: accounts without changes since the saved list are taken from there. Not for
+     * right after an own change: Google may report that a moment later.
+     */
+    fun listAll(context: Context, quick: Boolean = false): Listing {
+        val started = android.os.SystemClock.elapsedRealtime()
+        val known = CloudListCache.read(context)
+        val read = mutableMapOf<String, CloudListCache.Account>()
         val items = mutableListOf<LocalMedia>()
         val folders = mutableSetOf<String>()
         val needAuth = mutableListOf<CloudAuthRequired>()
@@ -241,16 +291,17 @@ object CloudDrive {
         if (accounts.isEmpty()) return Listing(emptyList(), emptyList(), emptyList())
         // Accounts are read at the same time: the cloud tab waits for the
         // slowest account instead of all of them one after another.
-        val pool = java.util.concurrent.Executors.newFixedThreadPool(accounts.size.coerceAtMost(5))
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(accounts.size.coerceAtMost(if (quick && known.isNotEmpty()) 9 else 5))
         try {
             val jobs = accounts.map { account ->
-                account to pool.submit<AccountFiles> { authed(context, account) { listFiles(it, account) } }
+                account to pool.submit<CloudListCache.Account> { readAccount(context, account, known[account], quick) }
             }
             for ((account, job) in jobs) {
                 try {
                     val files = job.get()
                     items += files.items
                     folders += files.folders
+                    read[account] = files
                 } catch (wrapped: java.util.concurrent.ExecutionException) {
                     unread += account
                     when (val e = wrapped.cause ?: wrapped) {
@@ -265,8 +316,16 @@ object CloudDrive {
         } finally {
             pool.shutdown()
         }
-        return Listing(items.sortedByDescending { it.dateAdded }, needAuth, errors, folders, unread)
+        val same = read.count { (account, files) -> files.items === known[account]?.items }
+        AppLog.i("Cloud", "雲端清單：${accounts.size} 個帳號，$same 個沒有變動，${unread.size} 個未讀到，" +
+            "${items.size} 個檔案，${android.os.SystemClock.elapsedRealtime() - started} ms")
+        return Listing(items.sortedByDescending { it.dateAdded }, needAuth, errors, folders, unread, read)
     }
+
+    /** Links to thumbnails are valid for some hours only: a new one. Blocking. */
+    fun newThumbnailLink(context: Context, media: LocalMedia): String? = jsonRequest(
+        "$API/files/${fileId(media)}?fields=thumbnailLink", "GET", tokenFor(context, media), null)
+        .optString("thumbnailLink").takeIf { it.isNotBlank() }
 
     fun streamUrl(fileId: String): Uri = Uri.parse("$API/files/$fileId?alt=media")
 
