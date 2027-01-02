@@ -67,6 +67,8 @@ fun GalleryScreen(
     browserMode: String,
     typeFilter: String,
     folder: String,
+    /** The favorite folder that [folder] was entered through, in the 收藏 tab. */
+    favoriteTop: String,
     search: String,
     sort: String,
     listMode: Boolean,
@@ -121,7 +123,9 @@ fun GalleryScreen(
 ) {
     val cloudMode = browserMode == "雲端"
     // The cloud tab browses Drive backups folder by folder, like the local folder tab.
-    val folderMode = browserMode == "資料夾" || cloudMode
+    val favoriteMode = browserMode == "收藏"
+    val folderMode = browserMode == "資料夾" || cloudMode || favoriteMode
+    val favoriteList = favoriteMode && folder.isBlank()
     val shownFolder = if (cloudMode) cloudFolder else folder
     val goFolder: (String) -> Unit = if (cloudMode) onCloudFolder else onFolder
     var menuOpen by remember { mutableStateOf(false) }
@@ -138,8 +142,9 @@ fun GalleryScreen(
     val allFavorited = selectionMode && selected.all { it in favorites }
     // MediaStore directories only: root -> immediate child -> next level.
     var newCloudFolderOpen by remember { mutableStateOf(false) }
-    val childFolders = remember(allMedia, folder, cloudAll, cloudFolders, cloudFolder, cloudMode, favoriteFolders) {
-        (if (cloudMode) FolderNavigation.children(cloudAll.map { it.relativePath }, cloudFolder, cloudFolders)
+    val childFolders = remember(allMedia, folder, cloudAll, cloudFolders, cloudFolder, cloudMode, favoriteFolders, favoriteList) {
+        if (favoriteList) FolderNavigation.favorites(allMedia.map { it.relativePath }, favoriteFolders)
+        else (if (cloudMode) FolderNavigation.children(cloudAll.map { it.relativePath }, cloudFolder, cloudFolders)
         else FolderNavigation.children(allMedia.map { it.relativePath }, folder)).sortedWith(
             compareByDescending<FolderNavigation.Child> { it.path in favoriteFolders }
                 .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
@@ -151,6 +156,7 @@ fun GalleryScreen(
     val activeTab = when (browserMode) {
         "資料夾" -> "資料夾"
         "雲端" -> "雲端"
+        "收藏" -> "收藏"
         else -> typeFilter
     }
     val isLandscape = LocalConfiguration.current.orientation ==
@@ -445,6 +451,7 @@ fun GalleryScreen(
                         DropdownMenuItem(
                             text = { Text(if (folderMode && shownFolder.isNotBlank())
                                 "檢查「${shownFolder.substringAfterLast('/')}」是否都已備份"
+                                else if (favoriteList) "檢查收藏的資料夾是否都已備份"
                                 else if (folderMode) "檢查全部是否都已備份" else "檢查目前列表是否都已備份") },
                             leadingIcon = { Icon(Icons.Default.CloudDone, null) },
                             onClick = { menuOpen = false; onFileAction("檢查備份") }
@@ -527,12 +534,12 @@ fun GalleryScreen(
             horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            for (choice in listOf("雲端", "全部", "影片", "照片", "資料夾")) {
+            for (choice in listOf("雲端", "收藏", "影片", "照片", "資料夾")) {
                 FilterChip(
                     selected = activeTab == choice,
                     onClick = {
                         when (choice) {
-                            "資料夾", "雲端" -> {
+                            "資料夾", "雲端", "收藏" -> {
                                 onType("全部")
                                 onMode(choice)
                                 onFolder("")
@@ -568,7 +575,8 @@ fun GalleryScreen(
                     IconButton(
                         onClick = {
                             if (cloudMode) onCloudFolder(FolderNavigation.parent(cloudFolder))
-                            else onFolder(FolderNavigation.parent(folder))
+                            else onFolder(if (favoriteMode) FolderNavigation.favoriteParent(folder, favoriteTop)
+                                else FolderNavigation.parent(folder))
                             onClearSelection()
                         },
                         modifier = Modifier.size(38.dp)
@@ -577,7 +585,8 @@ fun GalleryScreen(
                             modifier = Modifier.size(21.dp))
                     }
                 } else {
-                    Icon(if (cloudMode) Icons.Default.Cloud else Icons.Default.Storage, null, tint = UiColors.Mint,
+                    Icon(if (cloudMode) Icons.Default.Cloud else if (favoriteMode) Icons.Default.Star
+                        else Icons.Default.Storage, null, tint = UiColors.Mint,
                         modifier = Modifier.padding(start = 10.dp).size(21.dp))
                     Spacer(Modifier.width(7.dp))
                 }
@@ -586,7 +595,8 @@ fun GalleryScreen(
                 LaunchedEffect(shownFolder) { crumbScroll.scrollTo(crumbScroll.maxValue) }
                 FolderBreadcrumbs(
                     current = shownFolder,
-                    rootName = if (cloudMode) "Google 雲端" else "內部儲存空間",
+                    rootName = if (cloudMode) "Google 雲端" else if (favoriteMode) "收藏" else "內部儲存空間",
+                    top = if (favoriteMode) favoriteTop else "",
                     onNavigate = { goFolder(it); onClearSelection() },
                     modifier = Modifier.weight(1f).horizontalScroll(crumbScroll)
                 )
@@ -668,7 +678,9 @@ fun GalleryScreen(
                     }
                 folderMode -> {
                     if (childFolders.isEmpty() && visibleMedia.isEmpty()) {
-                        EmptyGallery(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), "此資料夾沒有可讀取的照片或影片")
+                        EmptyGallery(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                            if (favoriteList) "還沒有收藏的資料夾。到「資料夾」，\n點資料夾右邊的 ☆ 就會出現在這裡。"
+                            else "此資料夾沒有可讀取的照片或影片")
                     } else {
                         // A single scrollable surface for child directories and
                         // direct media in the current folder. Folder rows always
@@ -720,7 +732,11 @@ fun GalleryScreen(
                                         )
                                         Text(
                                             "${entry.mediaCount} 個檔案 · " +
-                                                "${readableSize(folderSizes[entry.path] ?: 0L)}（含子資料夾）",
+                                                readableSize(folderSizes[entry.path] ?: 0L) +
+                                                // Names repeat in different places: say where it is.
+                                                if (!favoriteList) "（含子資料夾）"
+                                                else if ('/' in entry.path) " · ${FolderNavigation.parent(entry.path)}"
+                                                else "",
                                             color = UiColors.Subtle,
                                             fontSize = 12.sp,
                                             maxLines = 1,
@@ -914,9 +930,9 @@ private fun androidx.compose.foundation.lazy.grid.LazyGridScope.mediaItems(
 @Composable
 private fun FolderBreadcrumbs(
     current: String, onNavigate: (String) -> Unit, modifier: Modifier = Modifier,
-    rootName: String = "內部儲存空間"
+    rootName: String = "內部儲存空間", top: String = ""
 ) {
-    val crumbs = FolderNavigation.breadcrumbs(current, rootName)
+    val crumbs = FolderNavigation.breadcrumbs(current, rootName, top)
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         crumbs.forEachIndexed { index, crumb ->
             val last = index == crumbs.lastIndex

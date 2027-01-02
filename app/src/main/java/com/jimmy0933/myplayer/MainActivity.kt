@@ -139,11 +139,14 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     // Restore the previously browsed tab and folder on the next app launch.
     var typeFilter by remember { mutableStateOf(prefs.getString("gallery_type", "全部") ?: "全部") }
     var browserMode by remember { mutableStateOf(
-        // The 收藏 tab no longer exists; someone who left the app there starts in 資料夾.
-        prefs.getString("gallery_mode", "資料夾")?.takeIf { it != "收藏" } ?: "資料夾") }
+        // The 全部 tab no longer exists; someone who left the app there starts in 資料夾.
+        prefs.getString("gallery_mode", "資料夾")
+            ?.takeIf { it != "全部" || typeFilter != "全部" } ?: "資料夾") }
     var folder by remember { mutableStateOf(
         FolderNavigation.normalize(prefs.getString("gallery_folder", "") ?: "")
     ) }
+    // The favorite folder that [folder] was entered through, in the 收藏 tab.
+    var favoriteTop by remember { mutableStateOf(prefs.getString("gallery_favorite_top", "") ?: "") }
     var search by remember { mutableStateOf(prefs.getString("search", "") ?: "") }
     var sort by remember { mutableStateOf(prefs.getString("sort", "最新") ?: "最新") }
     var listMode by remember { mutableStateOf(prefs.getBoolean("list", false)) }
@@ -321,7 +324,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
         onDispose { activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     }
-    val visible = remember(gallery, cloudMedia, cloudFolder, typeFilter, browserMode, folder, search, sort) {
+    val visible = remember(gallery, cloudMedia, cloudFolder, typeFilter, browserMode, folder, search, sort, favoriteFolders) {
         (if (browserMode == "雲端") cloudMedia else gallery).filter { item ->
             val isType = when (typeFilter) {
                 "影片" -> item.isVideo
@@ -330,6 +333,10 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             }
             val isFolder = when (browserMode) {
                 "資料夾" -> FolderNavigation.isDirect(item.relativePath, folder)
+                // The list shows folders only; searching there looks through all of them.
+                "收藏" -> if (folder.isNotBlank()) FolderNavigation.isDirect(item.relativePath, folder)
+                    else search.isNotBlank() &&
+                        favoriteFolders.any { FolderNavigation.isInside(item.relativePath, it) }
                 // Search in the cloud tab looks through every cloud folder.
                 "雲端" -> search.isNotBlank() || FolderNavigation.isDirect(item.relativePath, cloudFolder)
                 else -> true
@@ -1372,9 +1379,10 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         cloudFolder = FolderNavigation.parent(cloudFolder)
         selected = emptySet()
     }
-    BackHandler(inViewer == null && browserMode == "資料夾" && folder.isNotBlank()) {
+    BackHandler(inViewer == null && (browserMode == "資料夾" || browserMode == "收藏") && folder.isNotBlank()) {
         backSteps++
-        folder = FolderNavigation.parent(folder)
+        folder = if (browserMode == "收藏") FolderNavigation.favoriteParent(folder, favoriteTop)
+            else FolderNavigation.parent(folder)
         prefs.edit().putString("gallery_folder", folder).apply()
         selected = emptySet()
     }
@@ -1554,7 +1562,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             loading = loading, hasPermission = hasLibraryPermission(activity),
             notice = notice, onNoticeShown = { notice = "" }, backSteps = backSteps,
             browserMode = browserMode, typeFilter = typeFilter,
-            folder = folder, search = search, sort = sort, listMode = listMode,
+            folder = folder, favoriteTop = favoriteTop, search = search, sort = sort, listMode = listMode,
             selected = selected, favorites = favorites,
             favoriteFolders = favoriteFolders, playedVideos = playedVideos,
             lastPlayedVideoKey = lastPlayedVideoKey,
@@ -1657,8 +1665,10 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 prefs.edit().putString("gallery_type", it).apply()
             },
             onFolder = {
+                if (browserMode == "收藏" && folder.isBlank()) favoriteTop = FolderNavigation.normalize(it)
                 folder = FolderNavigation.normalize(it)
-                prefs.edit().putString("gallery_folder", folder).apply()
+                prefs.edit().putString("gallery_folder", folder)
+                    .putString("gallery_favorite_top", favoriteTop).apply()
                 selected = emptySet()
             },
             onFavoriteFolder = { key ->
@@ -1704,6 +1714,11 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                     "檢查備份" -> {
                         if (browserMode == "資料夾") checkBackup(folder.ifBlank { "全部資料夾" },
                             gallery.filter { FolderNavigation.isInside(it.relativePath, folder) })
+                        else if (browserMode == "收藏") checkBackup(folder.ifBlank { "收藏的資料夾" },
+                            gallery.filter { item ->
+                                if (folder.isNotBlank()) FolderNavigation.isInside(item.relativePath, folder)
+                                else favoriteFolders.any { FolderNavigation.isInside(item.relativePath, it) }
+                            })
                         else checkBackup("目前列表", visible)
                         return@GalleryScreen
                     }

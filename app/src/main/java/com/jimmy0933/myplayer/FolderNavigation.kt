@@ -45,12 +45,34 @@ object FolderNavigation {
 
     data class Crumb(val name: String, val path: String)
 
-    /** Root first, then every level down to [currentFolder]; each crumb is clickable. */
-    fun breadcrumbs(currentFolder: String, rootName: String = "內部儲存空間"): List<Crumb> {
+    /**
+     * Root first, then every level down to [currentFolder]; each crumb is clickable.
+     * [top]: the folder that comes right after the root, in the 收藏 tab.
+     */
+    fun breadcrumbs(currentFolder: String, rootName: String = "內部儲存空間", top: String = ""): List<Crumb> {
         val parts = normalize(currentFolder).split('/').filter { it.isNotEmpty() }
-        return listOf(Crumb(rootName, "")) + parts.indices.map { i ->
+        val skipped = if (top.isNotEmpty() && isInside(currentFolder, top)) top.count { it == '/' } else 0
+        return listOf(Crumb(rootName, "")) + parts.indices.drop(skipped).map { i ->
             Crumb(parts[i], parts.take(i + 1).joinToString("/"))
         }
+    }
+
+    /** One level up in the 收藏 tab: from the favorite itself ([top]) back to the list. */
+    fun favoriteParent(folder: String, top: String): String =
+        if (folder == top || !isInside(folder, top)) "" else parent(folder)
+
+    /** The favorite folders as a list; ones without any file stay in it, so they can be removed. */
+    fun favorites(mediaPaths: List<String>, folders: Set<String>): List<Child> {
+        val counts = folders.associateWithTo(HashMap()) { 0 }
+        for (raw in mediaPaths) {
+            var path = normalize(raw)
+            while (path.isNotEmpty()) {
+                counts[path]?.let { counts[path] = it + 1 }
+                path = parent(path)
+            }
+        }
+        return counts.map { (path, count) -> Child(path, path.substringAfterLast('/'), count) }
+            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER, Child::name).thenBy { it.path })
     }
 
     /**

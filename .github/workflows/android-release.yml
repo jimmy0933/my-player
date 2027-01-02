@@ -225,7 +225,12 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · the cloud tab opens much faster
+          # My Player v$VERSION · a tab for favorite folders
+
+          - 收藏 replaces 全部 in the top row: it lists every folder marked with ☆, wherever it is, with its size and location.
+          - Back from a favorite folder returns to that list. Searching in the list looks through all favorite folders.
+
+          ## v1.1.94 · the cloud tab opens much faster
 
           - Opening the app asks Google only what changed since the last time, and reads again only the accounts that did. Before, every account's whole list was downloaded each time.
           - The known list can be used right away; the check runs quietly in the status line.
