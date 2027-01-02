@@ -225,7 +225,11 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · move and delete the highlighted file directly
+          # My Player v$VERSION · no leftover rows behind a folder
+
+          - Opening a folder from 收藏 could leave the rows of that list behind the folder's files, mostly with 日期分組. Fixed.
+
+          ## v1.1.98 · move and delete the highlighted file directly
 
           - The move and delete buttons also work on the highlighted video or photo, the one looked at last, without a long press. Deleting always asks first and names the file.
           - Photos are highlighted after viewing them, like videos.

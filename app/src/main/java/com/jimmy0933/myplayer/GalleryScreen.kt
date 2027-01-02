@@ -751,8 +751,11 @@ fun GalleryScreen(
                                 val held = sortable && drag.dragged == rowKey
                                 val chosen = entry.path == pickedFolder
                                 Row(
-                                    (if (!favoriteList) Modifier else if (held) Modifier.zIndex(1f)
-                                        else Modifier.animateItem())
+                                    // Animated only while sorting and never faded out: a row fading out
+                                    // while a folder opens could stay behind that folder's files.
+                                    (if (!sortable || drag.dragged == null) Modifier
+                                        else if (held) Modifier.zIndex(1f)
+                                        else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null))
                                         .graphicsLayer { if (held) translationY = drag.shift(rowKey) }
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
