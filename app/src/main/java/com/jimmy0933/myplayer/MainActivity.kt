@@ -169,6 +169,11 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     }
     // Stable video key of the latest video that actually began playback.
     // Unlike the pending gallery focus, this is not cleared on navigation.
+    // The video or photo looked at last: it glows, and the top bar's buttons work on it.
+    var focusedKey by remember {
+        mutableStateOf(focusOnReturn ?: prefs.getString("gallery_focus_key", null))
+    }
+    var focusDelete by remember { mutableStateOf<LocalMedia?>(null) }
     var lastPlayedVideoKey by remember {
         mutableStateOf(prefs.getString("last_played_video_key", null))
     }
@@ -261,7 +266,9 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             // Return to the actual last video, including after up/down video swipes.
             focusOnReturn = viewerItems?.getOrNull(viewerIndex)?.key
             focusOnReturn?.let {
-                prefs.edit().putString("pending_gallery_focus_key", it).apply()
+                focusedKey = it
+                prefs.edit().putString("pending_gallery_focus_key", it)
+                    .putString("gallery_focus_key", it).apply()
             }
             viewerItems = null
         }
@@ -1567,6 +1574,22 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             favoriteFolders = favoriteFolders, playedVideos = playedVideos,
             lastPlayedVideoKey = lastPlayedVideoKey,
             focusOnReturnKey = focusOnReturn,
+            focusedKey = focusedKey,
+            onFocusAction = { media, kind ->
+                when {
+                    CloudDrive.isCloud(media) ->
+                        if (kind == "刪除") cloudTrashItems = listOf(media) else cloudTransfer = kind to listOf(media)
+                    kind != "刪除" -> {
+                        operation = kind
+                        operationItems = listOf(media)
+                        showFolderPicker = true
+                    }
+                    // Nothing was selected on purpose, so there is always one question. With
+                    // media-management access Android does not ask.
+                    Build.VERSION.SDK_INT >= 31 && MediaStore.canManageMedia(context) -> focusDelete = media
+                    else -> requestDelete(listOf(media))
+                }
+            },
             onReturnFocusHandled = {
                 focusOnReturn = null
                 prefs.edit().remove("pending_gallery_focus_key").apply()
@@ -1915,6 +1938,21 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         )
     }
 
+    focusDelete?.let { media ->
+        AlertDialog(
+            onDismissRequest = { focusDelete = null },
+            title = { Text("刪除這個${if (media.isVideo) "影片" else "照片"}？") },
+            text = { Text("${media.name}\n${FolderNavigation.normalize(media.relativePath).ifBlank { "內部儲存空間" }} · ${readableSize(media.size)}\n\n" +
+                "會從手機刪除，不能復原。") },
+            confirmButton = {
+                TextButton(onClick = { focusDelete = null; requestDelete(listOf(media)) }) {
+                    Text("刪除", color = Color(0xFFFFA4A9))
+                }
+            },
+            dismissButton = { TextButton(onClick = { focusDelete = null }) { Text("取消") } }
+        )
+    }
+
     folderDeleteRequest?.let { (path, items) ->
         val bytes = items.sumOf { it.size }
         AlertDialog(
@@ -1943,6 +1981,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
             onDismissRequest = { cloudTrashItems = emptyList(); cloudTrashFolder = null },
             title = { Text(if (items.isEmpty()) "刪除空的雲端資料夾「${cloudTrashFolder.orEmpty().substringAfterLast('/')}」？"
                 else cloudTrashFolder?.let { "刪除整個雲端資料夾「${it.substringAfterLast('/')}」（${items.size} 個備份）？" }
+                    ?: items.singleOrNull()?.let { "從 Google 雲端刪除「${it.name}」？" }
                     ?: "從 Google 雲端刪除 ${items.size} 個備份？") },
             text = { Text("檔案會移到 Google 雲端硬碟的垃圾桶，30 天內可在雲端硬碟還原。本機原檔不受影響。") },
             confirmButton = {

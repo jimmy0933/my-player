@@ -225,7 +225,12 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · move and delete only work on what is selected
+          # My Player v$VERSION · move and delete the highlighted file directly
+
+          - The move and delete buttons also work on the highlighted video or photo, the one looked at last, without a long press. Deleting always asks first and names the file.
+          - Photos are highlighted after viewing them, like videos.
+
+          ## v1.1.97 · move and delete only work on what is selected
 
           - The move and delete buttons next to search are greyed out until a file or a folder is selected. Opening a folder no longer counts.
           - Long-press a folder to select it. In 收藏, holding it still selects it and moving it still changes the order.

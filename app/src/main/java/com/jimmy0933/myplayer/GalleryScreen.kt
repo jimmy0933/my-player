@@ -84,6 +84,10 @@ fun GalleryScreen(
     playedVideos: Set<String>,
     lastPlayedVideoKey: String?,
     focusOnReturnKey: String?,
+    /** The video or photo looked at last; it glows in the list. */
+    focusedKey: String?,
+    /** "移動" or "刪除" for the glowing file, without selecting it first. */
+    onFocusAction: (LocalMedia, String) -> Unit,
     onReturnFocusHandled: () -> Unit,
     onRequestPermission: () -> Unit,
     onRefresh: () -> Unit,
@@ -215,6 +219,11 @@ fun GalleryScreen(
     val highlightKey = if (folderMode)
         prefs.getString(FolderMemory.key(shownFolder, cloudMode), null) ?: lastPlayedVideoKey
         else lastPlayedVideoKey
+    // The one glowing file of this list, if it is in it.
+    val focusedMedia = remember(visibleMedia, focusedKey, highlightKey) {
+        visibleMedia.firstOrNull { it.key == focusedKey }
+            ?: visibleMedia.firstOrNull { PlayerMath.isLastPlayedVideo(it.key, it.isVideo, highlightKey) }
+    }
     // Save the browsing context alongside the exact first visible item/offset.
     // GalleryScreen is temporarily disposed while the fullscreen player is shown.
     val scrollContext = remember(browserMode, typeFilter, folder, cloudFolder, sort, listMode, search) {
@@ -240,7 +249,8 @@ fun GalleryScreen(
             // Entering a folder: jump to the video last played in it (one row of
             // context above it), unless returning from the viewer does that already.
             val folderVideoIndex = if (folderMode && focusOnReturnKey == null) FolderMemory.gridIndex(
-                prefs.getString(FolderMemory.key(shownFolder, cloudMode), null),
+                focusedKey?.takeIf { it == focusedMedia?.key }
+                    ?: prefs.getString(FolderMemory.key(shownFolder, cloudMode), null),
                 visibleMedia.map { it.key }, 0)?.let { mediaGridIndex(it) } else null
             if (itemCount > 0 && folderVideoIndex != null) {
                 snapshotFlow { gridState.layoutInfo.totalItemsCount }.first { it > 0 }
@@ -348,16 +358,22 @@ fun GalleryScreen(
                     Icon(Icons.Default.Close, "退出多選", tint = UiColors.Subtle)
                 }
             } else {
-                // Only usable once something is selected. Whole folders move in the cloud only.
-                val canMove = pickedFolder != null && cloudMode
-                IconButton(onClick = { pickedFolder?.let { onFolderAction(it, "移動") } }, enabled = canMove) {
-                    Icon(Icons.Default.DriveFileMove, "移動已選資料夾",
+                // For the selected folder, otherwise for the glowing file; without either they
+                // are off. Whole folders move in the cloud only.
+                val canMove = if (pickedFolder != null) cloudMode else focusedMedia != null
+                val canDelete = pickedFolder != null || focusedMedia != null
+                val targetName = pickedFolder?.substringAfterLast('/') ?: focusedMedia?.name
+                fun act(kind: String) {
+                    if (pickedFolder != null) onFolderAction(pickedFolder, kind)
+                    else focusedMedia?.let { onFocusAction(it, kind) }
+                }
+                IconButton(onClick = { act("移動") }, enabled = canMove) {
+                    Icon(Icons.Default.DriveFileMove, targetName?.let { "移動「$it」" } ?: "移動",
                         tint = Color.White.copy(alpha = if (canMove) 1f else DISABLED_ALPHA))
                 }
-                IconButton(onClick = { pickedFolder?.let { onFolderAction(it, "刪除") } },
-                    enabled = pickedFolder != null) {
-                    Icon(Icons.Default.DeleteOutline, "刪除已選資料夾",
-                        tint = if (pickedFolder != null) Color(0xFFFFA4A9)
+                IconButton(onClick = { act("刪除") }, enabled = canDelete) {
+                    Icon(Icons.Default.DeleteOutline, targetName?.let { "刪除「$it」" } ?: "刪除",
+                        tint = if (canDelete) Color(0xFFFFA4A9)
                             else Color.White.copy(alpha = DISABLED_ALPHA))
                 }
                 if (pickedFolder != null) IconButton(onClick = { picked = null }) {
@@ -869,8 +885,9 @@ fun GalleryScreen(
                                     favorite = entry.key in favorites,
                                     hasBeenPlayed = entry.key in playedVideos,
                                     isLastPlayed = PlayerMath.isLastPlayedVideo(
-                                        entry.key, entry.isVideo, highlightKey
+                                        entry.key, entry.isVideo, focusedMedia?.key
                                     ),
+                                    isFocused = entry.key == focusedMedia?.key,
                                     onClick = {
                                         if (selectionMode) onSelect(entry) else {
                                             saveScrollPosition()
@@ -906,8 +923,9 @@ fun GalleryScreen(
                                     favorite = entry.key in favorites,
                                     hasBeenPlayed = entry.key in playedVideos,
                                     isLastPlayed = PlayerMath.isLastPlayedVideo(
-                                        entry.key, entry.isVideo, highlightKey
+                                        entry.key, entry.isVideo, focusedMedia?.key
                                     ),
+                                    isFocused = entry.key == focusedMedia?.key,
                                     onClick = {
                                         if (selectionMode) onSelect(entry) else {
                                             saveScrollPosition()
@@ -1034,16 +1052,18 @@ private fun MediaTile(
     favorite: Boolean,
     hasBeenPlayed: Boolean,
     isLastPlayed: Boolean,
+    /** The video or photo looked at last. */
+    isFocused: Boolean,
     onClick: () -> Unit,
     onLongPress: () -> Unit,
     onSelect: () -> Unit
 ) {
     val context = LocalContext.current
-    // Clear mark on the most recently played video: thick mint frame, no text.
+    // Clear mark on the video or photo looked at last: thick mint frame, no text.
     // Fade in once when it appears; do not blink continuously or cover the thumbnail.
     var focused by remember(entry.key) { mutableStateOf(false) }
-    LaunchedEffect(isLastPlayed, selectionMode) {
-        focused = isLastPlayed && !selectionMode
+    LaunchedEffect(isFocused, selectionMode) {
+        focused = isFocused && !selectionMode
     }
     val focusAlpha by animateFloatAsState(
         targetValue = if (focused) 1f else 0f,
@@ -1062,6 +1082,8 @@ private fun MediaTile(
     )
     val hoverA11y = if (isLastPlayed) {
         Modifier.semantics { stateDescription = "最後播放的影片" }
+    } else if (isFocused) {
+        Modifier.semantics { stateDescription = "最後看的照片" }
     } else Modifier
     val picture: @Composable () -> Unit = {
         Box(
@@ -1304,7 +1326,7 @@ fun FolderDestinationDialog(
                     verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "取消", tint = Color.White) }
                     Text(if (movedFolder != null) "$operation「${movedFolder.substringAfterLast('/')}」到…"
-                        else "${operation} ${entries.size} 個項目到…", color = Color.White,
+                        else "$operation${entries.singleOrNull()?.let { "「${it.name}」" } ?: " ${entries.size} 個項目"}到…", color = Color.White,
                         fontWeight = FontWeight.SemiBold, fontSize = 18.sp,
                         modifier = Modifier.weight(1f), maxLines = 1)
                     IconButton(onClick = { newFolderOpen = true }) {
