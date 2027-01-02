@@ -225,7 +225,13 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · arrange favorite folders, move and delete at hand
+          # My Player v$VERSION · move and delete only work on what is selected
+
+          - The move and delete buttons next to search are greyed out until a file or a folder is selected. Opening a folder no longer counts.
+          - Long-press a folder to select it. In 收藏, holding it still selects it and moving it still changes the order.
+          - Back or ✕ ends the selection. Whole folders can be moved in the cloud only.
+
+          ## v1.1.96 · arrange favorite folders, move and delete at hand
 
           - In 收藏, drag ≡ or long-press a folder to move it up or down. New favorites go to the end.
           - Move and delete are buttons in the top bar instead of ⋮ entries: for the selected files, and next to search for the folder that is open (moving a whole folder: cloud only).

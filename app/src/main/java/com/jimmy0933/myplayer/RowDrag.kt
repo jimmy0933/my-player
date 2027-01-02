@@ -60,6 +60,9 @@ internal class RowDrag(private val list: DragList) {
     /** Where the dragged row's top should be in the list's viewport. */
     private var top by mutableFloatStateOf(0f)
     private var byHandle = false
+    private var travel = 0f
+    /** False if the last drag was only a long press. */
+    val moved: Boolean get() = travel > 24f
 
     private fun info(key: String) = list.rows.firstOrNull { it.key == key }
 
@@ -72,6 +75,7 @@ internal class RowDrag(private val list: DragList) {
         if (dragged != null) return false
         top = (info(key) ?: return false).offset.toFloat()
         byHandle = handle
+        travel = 0f
         dragged = key
         return true
     }
@@ -79,6 +83,7 @@ internal class RowDrag(private val list: DragList) {
     fun drag(delta: Float, handle: Boolean) {
         if (dragged == null || handle != byHandle) return
         top += delta
+        travel += kotlin.math.abs(delta)
         swap()
     }
 

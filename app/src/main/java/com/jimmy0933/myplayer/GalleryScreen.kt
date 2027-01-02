@@ -48,6 +48,9 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
 
+/** For buttons that cannot be used right now. */
+private const val DISABLED_ALPHA = .28f
+
 object UiColors {
     val Background = Color(0xFF0B1120)
     val Panel = Color(0xFF172239)
@@ -57,7 +60,7 @@ object UiColors {
     val Subtle = Color(0xFFAFBDD3)
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun GalleryScreen(
     allMedia: List<LocalMedia>,
@@ -184,8 +187,21 @@ fun GalleryScreen(
         if (drag.dragged == null) drag.order = rowKeys
         if (drag.start(key, handle)) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
     }
+    // A folder chosen by long press, for the buttons in the top bar. Never together with files.
+    var picked by remember(browserMode, shownFolder) { mutableStateOf<String?>(null) }
+    val pickedFolder = picked?.takeIf { path -> !selectionMode && childFolders.any { it.path == path } }
+    LaunchedEffect(pickedFolder) { if (pickedFolder == null) picked = null }
+    androidx.activity.compose.BackHandler(pickedFolder != null) { picked = null }
+    fun pick(path: String) {
+        if (selectionMode) onClearSelection()
+        picked = path
+    }
     fun endDrag(handle: Boolean) {
-        if (drag.end(handle)) reorder(drag.order.map { it.removePrefix("folder:") })
+        val key = drag.dragged
+        if (!drag.end(handle)) return
+        // Held without moving it: that selects the folder, like everywhere else.
+        if (!handle && !drag.moved) key?.let { pick(it.removePrefix("folder:")) }
+        else reorder(drag.order.map { it.removePrefix("folder:") })
     }
     val folderRows = if (!favoriteList || drag.dragged == null) childFolders else
         childFolders.associateBy { "folder:${it.path}" }.let { rows -> drag.order.mapNotNull { rows[it] } }
@@ -293,7 +309,7 @@ fun GalleryScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             // While selecting, its place goes to the buttons.
-            if (!selectionMode) Box(
+            if (!selectionMode && pickedFolder == null) Box(
                 Modifier.size(30.dp).background(
                     Brush.linearGradient(listOf(UiColors.Lavender, UiColors.Mint)),
                     RoundedCornerShape(9.dp)),
@@ -304,12 +320,14 @@ fun GalleryScreen(
             }
             Spacer(Modifier.width(10.dp))
             Text(
-                if (selectionMode) "已選 ${selected.size} 項" else "My Player",
+                if (selectionMode) "已選 ${selected.size} 項"
+                    else pickedFolder?.let { "已選「${it.substringAfterLast('/')}」" } ?: "My Player",
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
-                color = if (selectionMode) UiColors.Mint else Color.White
+                overflow = TextOverflow.Ellipsis,
+                color = if (selectionMode || pickedFolder != null) UiColors.Mint else Color.White
             )
             if (selectionMode) {
                 val allShownSelected = visibleMedia.isNotEmpty() &&
@@ -330,17 +348,21 @@ fun GalleryScreen(
                     Icon(Icons.Default.Close, "退出多選", tint = UiColors.Subtle)
                 }
             } else {
-                // The opened folder as a whole; both ask before anything happens.
-                if (folderMode && shownFolder.isNotBlank()) {
-                    val name = shownFolder.substringAfterLast('/')
-                    if (cloudMode) IconButton(onClick = { onFolderAction(shownFolder, "移動") }) {
-                        Icon(Icons.Default.DriveFileMove, "移動整個「$name」", tint = Color.White)
-                    }
-                    IconButton(onClick = { onFolderAction(shownFolder, "刪除") }) {
-                        Icon(Icons.Default.DeleteOutline, "刪除整個「$name」", tint = Color(0xFFFFA4A9))
-                    }
+                // Only usable once something is selected. Whole folders move in the cloud only.
+                val canMove = pickedFolder != null && cloudMode
+                IconButton(onClick = { pickedFolder?.let { onFolderAction(it, "移動") } }, enabled = canMove) {
+                    Icon(Icons.Default.DriveFileMove, "移動已選資料夾",
+                        tint = Color.White.copy(alpha = if (canMove) 1f else DISABLED_ALPHA))
                 }
-                IconButton(onClick = { searchOpen = !searchOpen }) {
+                IconButton(onClick = { pickedFolder?.let { onFolderAction(it, "刪除") } },
+                    enabled = pickedFolder != null) {
+                    Icon(Icons.Default.DeleteOutline, "刪除已選資料夾",
+                        tint = if (pickedFolder != null) Color(0xFFFFA4A9)
+                            else Color.White.copy(alpha = DISABLED_ALPHA))
+                }
+                if (pickedFolder != null) IconButton(onClick = { picked = null }) {
+                    Icon(Icons.Default.Close, "取消選取資料夾", tint = UiColors.Subtle)
+                } else IconButton(onClick = { searchOpen = !searchOpen }) {
                     Icon(Icons.Default.Search, "搜尋影片、照片與資料夾", tint = Color.White)
                 }
             }
@@ -711,16 +733,25 @@ fun GalleryScreen(
                                 val rowKey = "folder:${entry.path}"
                                 val sortable = favoriteList && childFolders.size > 1
                                 val held = sortable && drag.dragged == rowKey
+                                val chosen = entry.path == pickedFolder
                                 Row(
                                     (if (!favoriteList) Modifier else if (held) Modifier.zIndex(1f)
                                         else Modifier.animateItem())
                                         .graphicsLayer { if (held) translationY = drag.shift(rowKey) }
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(if (held) UiColors.PanelLight else UiColors.Panel)
-                                        .clickable {
-                                            goFolder(entry.path)
-                                            onClearSelection()
+                                        .background(if (held || chosen) UiColors.PanelLight else UiColors.Panel)
+                                        .then(if (chosen) Modifier.border(
+                                            2.dp, UiColors.Mint, RoundedCornerShape(12.dp)) else Modifier)
+                                        .combinedClickable(
+                                            // The sortable list handles the long press itself.
+                                            onLongClick = if (sortable) null else ({ pick(entry.path) })
+                                        ) {
+                                            if (pickedFolder != null) picked = entry.path.takeIf { !chosen }
+                                            else {
+                                                goFolder(entry.path)
+                                                onClearSelection()
+                                            }
                                         }
                                         .then(if (!sortable) Modifier else Modifier.dragByLongPress(
                                             rowKey, drag, { startDrag(rowKey, it) }, { endDrag(it) }))
@@ -731,7 +762,8 @@ fun GalleryScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
-                                        Icons.Default.Folder, null,
+                                        if (chosen) Icons.Default.CheckCircle else Icons.Default.Folder,
+                                        if (chosen) "已選取" else null,
                                         tint = UiColors.Mint,
                                         modifier = Modifier.size(27.dp)
                                     )
