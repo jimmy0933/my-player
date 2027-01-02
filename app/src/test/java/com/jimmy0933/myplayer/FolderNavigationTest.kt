@@ -136,10 +136,13 @@ class FolderNavigationTest {
     @Test
     fun favoriteFoldersAreListedAndLeftToTheList() {
         val list = FolderNavigation.favorites(
-            listOf("A/B/", "A/B/c/", "A/B2/", "x/"), setOf("x", "A/B", "gone/old", "A/B/c"))
+            listOf("A/B/", "A/B/c/", "A/B2/", "x/"), listOf("x", "A/B", "gone/old", "A/B/c"))
         org.junit.Assert.assertEquals(
-            listOf("A/B" to 2, "A/B/c" to 1, "gone/old" to 0, "x" to 1),
+            listOf("x" to 1, "A/B" to 2, "gone/old" to 0, "A/B/c" to 1),
             list.map { it.path to it.mediaCount })
+        // The user's order; unknown ones after it by name, removed ones left out.
+        org.junit.Assert.assertEquals(listOf("x", "A/B", "Z/a", "A/c"),
+            FolderNavigation.inOrder(setOf("A/c", "Z/a", "A/B", "x"), listOf("x", "gone", "A/B", "x")))
         org.junit.Assert.assertEquals("", FolderNavigation.favoriteParent("A/B", "A/B"))
         org.junit.Assert.assertEquals("A/B", FolderNavigation.favoriteParent("A/B/c", "A/B"))
         // Entered directly from the list, although its parent is a favorite too.

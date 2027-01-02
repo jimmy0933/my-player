@@ -61,9 +61,14 @@ object FolderNavigation {
     fun favoriteParent(folder: String, top: String): String =
         if (folder == top || !isInside(folder, top)) "" else parent(folder)
 
-    /** The favorite folders as a list; ones without any file stay in it, so they can be removed. */
-    fun favorites(mediaPaths: List<String>, folders: Set<String>): List<Child> {
-        val counts = folders.associateWithTo(HashMap()) { 0 }
+    /** [folders] in the [order] the user gave them; ones it does not know follow by name. */
+    fun inOrder(folders: Set<String>, order: List<String>): List<String> =
+        order.filter { it in folders }.distinct() + (folders - order.toSet())
+            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it: String -> it.substringAfterLast('/') }.thenBy { it })
+
+    /** The favorite folders, in their order; ones without any file stay, so they can be removed. */
+    fun favorites(mediaPaths: List<String>, folders: List<String>): List<Child> {
+        val counts = folders.associateWithTo(LinkedHashMap()) { 0 }
         for (raw in mediaPaths) {
             var path = normalize(raw)
             while (path.isNotEmpty()) {
@@ -72,7 +77,6 @@ object FolderNavigation {
             }
         }
         return counts.map { (path, count) -> Child(path, path.substringAfterLast('/'), count) }
-            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER, Child::name).thenBy { it.path })
     }
 
     /**
@@ -188,4 +192,18 @@ object FolderMemory {
         val index = mediaKeys.indexOf(lastKey)
         return if (index < 0) null else index + folderRows
     }
+}
+
+/** The favorite folders in the user's order. Android's string sets have no order of their own. */
+object FavoriteFolders {
+    const val SET = "favorite_folders"
+    const val ORDER = "favorite_folder_order"
+
+    fun read(prefs: android.content.SharedPreferences): List<String> = FolderNavigation.inOrder(
+        prefs.getStringSet(SET, emptySet()).orEmpty().toSet(),
+        prefs.getString(ORDER, null).orEmpty().split('\n'))
+
+    fun write(prefs: android.content.SharedPreferences, folders: List<String>) =
+        prefs.edit().putStringSet(SET, folders.toSet())
+            .putString(ORDER, folders.joinToString("\n")).apply()
 }

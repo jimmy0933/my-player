@@ -152,7 +152,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
     var listMode by remember { mutableStateOf(prefs.getBoolean("list", false)) }
     var selected by remember { mutableStateOf(emptySet<String>()) }
     var favorites by remember { mutableStateOf(prefs.getStringSet("favorites", emptySet())!!.toSet()) }
-    var favoriteFolders by remember { mutableStateOf(prefs.getStringSet("favorite_folders", emptySet())!!.toSet()) }
+    var favoriteFolders by remember { mutableStateOf(FavoriteFolders.read(prefs)) }
     var viewerItems by remember {
         mutableStateOf<List<LocalMedia>?>(
             externalRequest?.let { listOf(ExternalVideoIntents.asMedia(context, it)) }
@@ -271,9 +271,9 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         favorites = value
         prefs.edit().putStringSet("favorites", value).apply()
     }
-    fun persistFavoriteFolders(value: Set<String>) {
+    fun persistFavoriteFolders(value: List<String>) {
         favoriteFolders = value
-        prefs.edit().putStringSet("favorite_folders", value).apply()
+        FavoriteFolders.write(prefs, value)
     }
     val permissionsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()) {
@@ -849,7 +849,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 WaitingFavorites.write(context, WaitingFavorites.read(context) + absent)
             }
             persistFavorites(favorites + keys)
-            persistFavoriteFolders(favoriteFolders + saved.favoriteFolders)
+            persistFavoriteFolders((favoriteFolders + saved.favoriteFolders).distinct())
             progressSize = PlayerMath.progressScale(saved.progressSize)
             progressOpacity = PlayerMath.progressOpacity(saved.progressOpacity)
             progressBottomOffset = PlayerMath.progressBottomOffsetDp(saved.progressBottomOffset)
@@ -1675,6 +1675,7 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
                 persistFavoriteFolders(if (key in favoriteFolders) favoriteFolders - key
                     else favoriteFolders + key)
             },
+            onFavoriteOrder = { persistFavoriteFolders(FolderNavigation.inOrder(favoriteFolders.toSet(), it)) },
             onSearch = { search = it; prefs.edit().putString("search", it).apply() },
             onSort = { sort = it; prefs.edit().putString("sort", it).apply() },
             onListMode = { listMode = !listMode; prefs.edit().putBoolean("list", listMode).apply() },
@@ -1941,7 +1942,8 @@ private fun MyPlayerApp(externalRequest: ExternalVideoRequest?) {
         AlertDialog(
             onDismissRequest = { cloudTrashItems = emptyList(); cloudTrashFolder = null },
             title = { Text(if (items.isEmpty()) "刪除空的雲端資料夾「${cloudTrashFolder.orEmpty().substringAfterLast('/')}」？"
-                else "從 Google 雲端刪除 ${items.size} 個備份？") },
+                else cloudTrashFolder?.let { "刪除整個雲端資料夾「${it.substringAfterLast('/')}」（${items.size} 個備份）？" }
+                    ?: "從 Google 雲端刪除 ${items.size} 個備份？") },
             text = { Text("檔案會移到 Google 雲端硬碟的垃圾桶，30 天內可在雲端硬碟還原。本機原檔不受影響。") },
             confirmButton = {
                 TextButton(onClick = {

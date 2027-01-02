@@ -148,7 +148,7 @@ class BackupStateTest {
         favorites = listOf(
             SavedFavorite("content://media/1", "Movies", "a.mp4", 10),
             SavedFavorite("https://www.googleapis.com/drive/v3/files/x?alt=media")),
-        favoriteFolders = setOf("DCIM/旅行"), progressSize = 1.5f, progressOpacity = .5f,
+        favoriteFolders = listOf("Movies/z", "DCIM/旅行"), progressSize = 1.5f, progressOpacity = .5f,
         progressBottomOffset = 12f, progressHideDelay = 3, playButton = true, sort = "名稱", listMode = true, wifiOnly = true,
         mainAccount = "main@example.com")
 

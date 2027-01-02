@@ -18,7 +18,8 @@ internal data class SavedFavorite(
 internal data class SavedSettings(
     val accounts: List<String> = emptyList(),
     val favorites: List<SavedFavorite> = emptyList(),
-    val favoriteFolders: Set<String> = emptySet(),
+    /** In the order of the 收藏 tab. */
+    val favoriteFolders: List<String> = emptyList(),
     val progressSize: Float = 1f,
     val progressOpacity: Float = .72f,
     val progressBottomOffset: Float = 0f,
@@ -40,7 +41,7 @@ internal data class SavedSettings(
                 array.put(entry)
             }
         })
-        .put("favoriteFolders", JSONArray(favoriteFolders.sorted()))
+        .put("favoriteFolders", JSONArray(favoriteFolders))
         .put("progressSize", progressSize.toDouble())
         .put("progressOpacity", progressOpacity.toDouble())
         .put("progressBottomOffset", progressBottomOffset.toDouble())
@@ -96,7 +97,7 @@ internal data class SavedSettings(
                             it.optString("name"), it.optLong("size", -1))
                     }.filter { it.key.isNotBlank() }
                 }.orEmpty(),
-                favoriteFolders = strings("favoriteFolders").toSet(),
+                favoriteFolders = strings("favoriteFolders").distinct(),
                 progressSize = json.optDouble("progressSize", none.progressSize.toDouble()).toFloat(),
                 progressOpacity = json.optDouble("progressOpacity", none.progressOpacity.toDouble()).toFloat(),
                 progressBottomOffset = json.optDouble("progressBottomOffset", 0.0).toFloat(),
@@ -145,7 +146,7 @@ internal object SettingsFile {
     private const val MAX_CHARS = 8_000_000
 
     /** Preferences whose change makes the file out of date. */
-    val watched = setOf("cloud_accounts", "favorites", "favorite_folders", "progress_size",
+    val watched = setOf("cloud_accounts", "favorites", FavoriteFolders.SET, FavoriteFolders.ORDER, "progress_size",
         "progress_opacity", "progress_bottom_offset", "progress_hide_delay_seconds",
         "progress_play_button", "sort", "list", TransferNetwork.WIFI_ONLY, MainAccount.EMAIL, LINKED)
 
@@ -181,7 +182,7 @@ internal object SettingsFile {
                 local[key]?.let { SavedFavorite(key, FolderNavigation.normalize(it.relativePath), it.name, it.size) }
                     ?: earlier[key] ?: SavedFavorite(key)
             } + WaitingFavorites.read(context),
-            favoriteFolders = prefs.getStringSet("favorite_folders", emptySet()).orEmpty().toSet(),
+            favoriteFolders = FavoriteFolders.read(prefs),
             progressSize = prefs.getFloat("progress_size", 1f),
             progressOpacity = prefs.getFloat("progress_opacity", .72f),
             progressBottomOffset = prefs.getFloat("progress_bottom_offset", 0f),

@@ -3,11 +3,6 @@ package com.jimmy0933.myplayer
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -25,8 +20,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -37,79 +30,6 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 
 private const val FULL_BELOW_BYTES = 100L * 1024 * 1024
-
-/**
- * Drag-and-drop state of the account list. The dragged card follows the finger
- * and changes places with a neighbour once it covers that card's middle.
- */
-private class AccountDrag(val list: androidx.compose.foundation.lazy.LazyListState) {
-    var order by mutableStateOf(emptyList<String>())
-    var dragged by mutableStateOf<String?>(null)
-        private set
-    /** Where the dragged card's top should be in the list's viewport. */
-    private var top by mutableFloatStateOf(0f)
-    private var byHandle = false
-
-    private fun info(email: String) = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == email }
-
-    /** Distance between the card's place in the list and the finger. */
-    fun shift(email: String): Float =
-        if (email != dragged) 0f else info(email)?.let { top - it.offset } ?: 0f
-
-    /** False if a drag is already going on (handle and long press overlap). */
-    fun start(email: String, handle: Boolean): Boolean {
-        if (dragged != null) return false
-        top = (info(email) ?: return false).offset.toFloat()
-        byHandle = handle
-        dragged = email
-        return true
-    }
-
-    fun drag(delta: Float, handle: Boolean) {
-        if (dragged == null || handle != byHandle) return
-        top += delta
-        swap()
-    }
-
-    /** True if this ended the current drag. */
-    fun end(handle: Boolean): Boolean {
-        if (dragged == null || handle != byHandle) return false
-        dragged = null
-        return true
-    }
-
-    private fun swap() {
-        val email = dragged ?: return
-        val own = info(email) ?: return
-        val from = order.indexOf(email)
-        val bottom = top + own.size
-        val target = list.layoutInfo.visibleItemsInfo.filter { it.key != email }.firstOrNull {
-            val at = order.indexOf(it.key)
-            val middle = it.offset + it.size / 2f
-            at >= 0 && if (at > from) it.offset > own.offset && bottom > middle
-                else it.offset < own.offset && top < middle
-        } ?: return
-        // The list otherwise scrolls along with its first visible card.
-        if (list.firstVisibleItemIndex == own.index || list.firstVisibleItemIndex == target.index)
-            list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset)
-        order = order.toMutableList().apply { add(order.indexOf(target.key), removeAt(from)) }
-    }
-
-    /** Scrolls while the dragged card is held against the top or bottom edge. */
-    suspend fun autoScroll() {
-        while (dragged != null) {
-            withFrameNanos { }
-            val size = dragged?.let(::info)?.size ?: continue
-            val view = list.layoutInfo
-            val step = when {
-                top < view.viewportStartOffset -> -12f
-                top + size > view.viewportEndOffset -> 12f
-                else -> 0f
-            }
-            if (step != 0f && list.scrollBy(step) != 0f) swap()
-        }
-    }
-}
 
 /** What the accounts screen knows about one account's Drive space. */
 data class AccountStatus(
@@ -160,7 +80,7 @@ fun CloudAccountsDialog(
     var removing by remember { mutableStateOf<String?>(null) }
     var showHow by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
-    val drag = remember { AccountDrag(listState).apply { order = accounts } }
+    val drag = remember { RowDrag(DragList.OfList(listState)).apply { order = accounts } }
     LaunchedEffect(accounts) { if (drag.dragged == null) drag.order = accounts }
     LaunchedEffect(drag.dragged) { drag.autoScroll() }
     val haptic = LocalHapticFeedback.current
@@ -289,28 +209,8 @@ fun CloudAccountsDialog(
                                     translationY = drag.shift(email)
                                     if (held) { scaleX = 1.02f; scaleY = 1.02f }
                                 }
-                                .pointerInput(email) {
-                                    detectDragGesturesAfterLongPress(
-                                        onDragStart = { startDrag(email, false) },
-                                        onDragEnd = { endDrag(false) },
-                                        onDragCancel = { endDrag(false) }
-                                    ) { change, amount -> change.consume(); drag.drag(amount.y, false) }
-                                },
-                            handle = Modifier.pointerInput(email) {
-                                awaitEachGesture {
-                                    val down = awaitFirstDown()
-                                    down.consume()
-                                    startDrag(email, true)
-                                    try {
-                                        verticalDrag(down.id) { change ->
-                                            drag.drag(change.positionChange().y, true)
-                                            change.consume()
-                                        }
-                                    } finally {
-                                        endDrag(true)
-                                    }
-                                }
-                            },
+                                .dragByLongPress(email, drag, { startDrag(email, it) }, { endDrag(it) }),
+                            handle = Modifier.dragByHandle(email, drag, { startDrag(email, it) }, { endDrag(it) }),
                             held = held,
                             index = index, count = drag.order.size, email = email,
                             status = statuses[email] ?: AccountStatus(),

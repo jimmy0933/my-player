@@ -225,7 +225,13 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          # My Player v$VERSION · a tab for favorite folders
+          # My Player v$VERSION · arrange favorite folders, move and delete at hand
+
+          - In 收藏, drag ≡ or long-press a folder to move it up or down. New favorites go to the end.
+          - Move and delete are buttons in the top bar instead of ⋮ entries: for the selected files, and next to search for the folder that is open (moving a whole folder: cloud only).
+          - The order is part of the saved settings and comes back with the main account or settings file.
+
+          ## v1.1.95 · a tab for favorite folders
 
           - 收藏 replaces 全部 in the top row: it lists every folder marked with ☆, wherever it is, with its size and location.
           - Back from a favorite folder returns to that list. Searching in the list looks through all favorite folders.

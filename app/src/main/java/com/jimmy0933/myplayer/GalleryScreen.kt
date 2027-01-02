@@ -27,7 +27,9 @@ import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -35,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.decode.VideoFrameDecoder
@@ -74,7 +77,7 @@ fun GalleryScreen(
     listMode: Boolean,
     selected: Set<String>,
     favorites: Set<String>,
-    favoriteFolders: Set<String>,
+    favoriteFolders: List<String>,
     playedVideos: Set<String>,
     lastPlayedVideoKey: String?,
     focusOnReturnKey: String?,
@@ -87,6 +90,8 @@ fun GalleryScreen(
     onType: (String) -> Unit,
     onFolder: (String) -> Unit,
     onFavoriteFolder: (String) -> Unit,
+    /** The favorite folders in the order the user dragged them into. */
+    onFavoriteOrder: (List<String>) -> Unit,
     onSearch: (String) -> Unit,
     onSort: (String) -> Unit,
     onListMode: () -> Unit,
@@ -168,6 +173,22 @@ fun GalleryScreen(
         if (isLandscape) 5 else 3
     }
     val gridState = rememberLazyGridState()
+    // The 收藏 list is arranged by dragging, like the cloud accounts.
+    val drag = remember { RowDrag(DragList.OfGrid(gridState)) }
+    val haptic = LocalHapticFeedback.current
+    val rowKeys by rememberUpdatedState(childFolders.map { "folder:${it.path}" })
+    val reorder by rememberUpdatedState(onFavoriteOrder)
+    LaunchedEffect(favoriteList) { drag.cancel() }
+    LaunchedEffect(drag.dragged) { drag.autoScroll() }
+    fun startDrag(key: String, handle: Boolean) {
+        if (drag.dragged == null) drag.order = rowKeys
+        if (drag.start(key, handle)) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+    fun endDrag(handle: Boolean) {
+        if (drag.end(handle)) reorder(drag.order.map { it.removePrefix("folder:") })
+    }
+    val folderRows = if (!favoriteList || drag.dragged == null) childFolders else
+        childFolders.associateBy { "folder:${it.path}" }.let { rows -> drag.order.mapNotNull { rows[it] } }
     // "日期分組": a full-width day header above each day's items.
     val dateHeaders = remember(visibleMedia, sort) {
         if (sort == DATE_GROUP_SORT) DateGroups.headers(visibleMedia.map { it.dateAdded }) else emptyList()
@@ -271,7 +292,8 @@ fun GalleryScreen(
                 .padding(start = 13.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
+            // While selecting, its place goes to the buttons.
+            if (!selectionMode) Box(
                 Modifier.size(30.dp).background(
                     Brush.linearGradient(listOf(UiColors.Lavender, UiColors.Mint)),
                     RoundedCornerShape(9.dp)),
@@ -297,6 +319,9 @@ fun GalleryScreen(
                         if (allShownSelected) "取消全選" else "全選此處的影片與照片",
                         tint = UiColors.Mint)
                 }
+                IconButton(onClick = { onFileAction("移動") }) {
+                    Icon(Icons.Default.DriveFileMove, "移動已選影片或照片", tint = Color.White)
+                }
                 IconButton(onClick = { onFileAction("刪除") }) {
                     Icon(Icons.Default.DeleteOutline, "刪除已選影片或照片",
                         tint = Color(0xFFFFA4A9))
@@ -305,6 +330,16 @@ fun GalleryScreen(
                     Icon(Icons.Default.Close, "退出多選", tint = UiColors.Subtle)
                 }
             } else {
+                // The opened folder as a whole; both ask before anything happens.
+                if (folderMode && shownFolder.isNotBlank()) {
+                    val name = shownFolder.substringAfterLast('/')
+                    if (cloudMode) IconButton(onClick = { onFolderAction(shownFolder, "移動") }) {
+                        Icon(Icons.Default.DriveFileMove, "移動整個「$name」", tint = Color.White)
+                    }
+                    IconButton(onClick = { onFolderAction(shownFolder, "刪除") }) {
+                        Icon(Icons.Default.DeleteOutline, "刪除整個「$name」", tint = Color(0xFFFFA4A9))
+                    }
+                }
                 IconButton(onClick = { searchOpen = !searchOpen }) {
                     Icon(Icons.Default.Search, "搜尋影片、照片與資料夾", tint = Color.White)
                 }
@@ -344,11 +379,6 @@ fun GalleryScreen(
                             leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
                             onClick = { menuOpen = false; onFileAction("複製") }
                         )
-                        DropdownMenuItem(
-                            text = { Text("移動選取（${selected.size}）") },
-                            leadingIcon = { Icon(Icons.Default.DriveFileMove, null) },
-                            onClick = { menuOpen = false; onFileAction("移動") }
-                        )
                     }
                     if (selectionMode) {
                         if (cloudMode) {
@@ -361,16 +391,6 @@ fun GalleryScreen(
                                 text = { Text("在雲端複製（${selected.size}）") },
                                 leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
                                 onClick = { menuOpen = false; onFileAction("複製") }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("在雲端移動（${selected.size}）") },
-                                leadingIcon = { Icon(Icons.Default.DriveFileMove, null) },
-                                onClick = { menuOpen = false; onFileAction("移動") }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("從 Google 雲端刪除（${selected.size}）") },
-                                leadingIcon = { Icon(Icons.Default.DeleteOutline, null) },
-                                onClick = { menuOpen = false; onFileAction("刪除") }
                             )
                         }
                         DropdownMenuItem(
@@ -420,17 +440,6 @@ fun GalleryScreen(
                             text = { Text("複製整個「${shownFolder.substringAfterLast('/')}」") },
                             leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
                             onClick = { menuOpen = false; onFolderAction(shownFolder, "複製") }
-                        )
-                        if (cloudMode) DropdownMenuItem(
-                            text = { Text("移動整個「${shownFolder.substringAfterLast('/')}」") },
-                            leadingIcon = { Icon(Icons.Default.DriveFileMove, null) },
-                            onClick = { menuOpen = false; onFolderAction(shownFolder, "移動") }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("刪除整個「${shownFolder.substringAfterLast('/')}」" +
-                                "（${readableSize(folderSizes[shownFolder] ?: 0L)}）") },
-                            leadingIcon = { Icon(Icons.Default.DeleteOutline, null) },
-                            onClick = { menuOpen = false; onFolderAction(shownFolder, "刪除") }
                         )
                     }
                     if (!selectionMode && visibleMedia.isNotEmpty()) {
@@ -695,18 +704,26 @@ fun GalleryScreen(
                             verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             items(
-                                childFolders,
+                                folderRows,
                                 key = { "folder:${it.path}" },
                                 span = { GridItemSpan(maxLineSpan) }
                             ) { entry ->
+                                val rowKey = "folder:${entry.path}"
+                                val sortable = favoriteList && childFolders.size > 1
+                                val held = sortable && drag.dragged == rowKey
                                 Row(
-                                    Modifier.fillMaxWidth()
+                                    (if (!favoriteList) Modifier else if (held) Modifier.zIndex(1f)
+                                        else Modifier.animateItem())
+                                        .graphicsLayer { if (held) translationY = drag.shift(rowKey) }
+                                        .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(UiColors.Panel)
+                                        .background(if (held) UiColors.PanelLight else UiColors.Panel)
                                         .clickable {
                                             goFolder(entry.path)
                                             onClearSelection()
                                         }
+                                        .then(if (!sortable) Modifier else Modifier.dragByLongPress(
+                                            rowKey, drag, { startDrag(rowKey, it) }, { endDrag(it) }))
                                         .padding(
                                             start = 12.dp, end = 5.dp,
                                             top = 7.dp, bottom = 7.dp
@@ -796,7 +813,14 @@ fun GalleryScreen(
                                                 else UiColors.Subtle
                                         )
                                     }
-                                    Icon(
+                                    if (sortable) Box(
+                                        Modifier.dragByHandle(rowKey, drag, { startDrag(rowKey, it) }, { endDrag(it) })
+                                            .size(width = 40.dp, height = 48.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Default.DragHandle, "拖動調整順序",
+                                            tint = if (held) UiColors.Mint else UiColors.Subtle)
+                                    } else Icon(
                                         Icons.Default.ChevronRight,
                                         "進入子資料夾",
                                         tint = UiColors.Subtle,
